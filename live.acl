@@ -1,0 +1,9 @@
+# TunnelAirQuality v1
+user esp32
+topic write airquality/zone1/live/telemetry
+topic write airquality/zone1/live/state
+topic read airquality/zone1/live/command
+user backend
+topic read airquality/zone1/live/telemetry
+topic read airquality/zone1/live/state
+topic write airquality/zone1/live/command

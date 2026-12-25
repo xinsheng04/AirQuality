@@ -1,0 +1,151 @@
+  * {
+    box-sizing: border-box
+  }
+
+  body {
+    background: #eff3f5;
+    color: #10283a;
+    font: 16px system-ui;
+    margin: auto;
+    padding: 4vw;
+    max-width: 1220px
+  }
+
+  header,
+  section {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px
+  }
+
+  header {
+    padding-bottom: 18px;
+    border-bottom: 1px solid #cedadc
+  }
+
+  b {
+    letter-spacing: .09em;
+    font-size: 13px
+  }
+
+  section {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+    margin: 14px 0
+  }
+
+  article,
+  main,
+  aside {
+    background: white;
+    border: 1px solid #dae6e2;
+    border-radius: 14px;
+    padding: 20px
+  }
+
+  strong {
+    display: block;
+    font-size: 27px;
+    margin-top: 8px
+  }
+
+  main,
+  aside {
+    margin: 15px 0;
+    overflow: auto
+  }
+
+  aside {
+    background: #112e41;
+    color: white
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    white-space: nowrap
+  }
+
+  td,
+  th {
+    padding: 9px;
+    text-align: left;
+    border-bottom: 1px solid #edf1ee
+  }
+
+  #status {
+    background: #dceae5;
+    padding: 7px 14px;
+    border-radius: 18px
+  }
+
+  svg {
+    width: 100%;
+    height: 165px
+  }
+
+  h1 {
+    font-size: 36px;
+    margin: 0;
+    color: #75e2cf
+  }
+
+  h3 {
+    margin-top: 0
+  }
+
+  a {
+    color: #12665b
+  }
+
+  small {
+    color: #546c75
+  }
+
+  aside p {
+    margin-bottom: 3px
+  }
+
+  form {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    align-items: end
+  }
+
+  label {
+    display: grid;
+    gap: 7px
+  }
+
+  input,
+  button,
+  select {
+    padding: 10px;
+    font: inherit;
+    border: 1px solid #acc5c5;
+    border-radius: 8px;
+    width: 130px
+  }
+
+  button {
+    background: #145856;
+    color: white;
+    cursor: pointer
+  }
+
+  #preview {
+    border-left: 5px solid #3a988c;
+    padding: 12px;
+    background: #eff8f7
+  }
+
+  #pic {
+    font-weight: 600
+  }
+
+  #quality {
+    color: #ffdb86
+  }
