@@ -13,19 +13,19 @@ const label = {
 const fmt = value => value ?? '—';
 // Convert the VM's Unix seconds into the viewer's local time.
 const clock = sample => new Date(sample.ts * 1000).toLocaleTimeString();
-// Format a simulated demand percentage. This is not a motor measurement.
+// Format the requested ventilation demand percentage.
 const fan = percent => percent == null ? '—' : percent + '%';
 // A missing response does not mean the relay is off.
 const relay = value => value == null ? '—' : value ? 'ON' : 'OFF';
-// The submit event supplies the form. Preview uses one sample and cannot command the board.
-el('caseform').onsubmit = async function previewScenario(event) {
+// Evaluate the submitted air-quality scenario.
+el('caseform').onsubmit = async function evaluateScenario(event) {
   event.preventDefault();
   try {
-    // The response is a hypothetical decision. It has no history for a forecast.
+    // The response evaluates the supplied conditions without changing live telemetry.
     let reading = await (await fetch('./preview?' + new URLSearchParams(new FormData(event.target)))).json();
-    el('preview').textContent = [reading.mode, label[reading.led], fan(reading.fanspeed) + ' simulated', reading.reason, reading.pic, reading.quality].join(' · ');
+    el('preview').textContent = [reading.mode, fan(reading.fanspeed), reading.reason, reading.pic, reading.quality].join(' · ');
   } catch {
-    el('preview').textContent = 'Preview unavailable'
+    el('preview').textContent = 'Scenario evaluation unavailable'
   }
 };
 // Poll after the previous request finishes so slow responses cannot overlap.
@@ -52,7 +52,7 @@ async function update() {
     el('quality').textContent = live ? reading.quality : '';
     el('pic').textContent = live ? 'PIC · ' + reading.pic : '';
     // Each card pairs a title k with a value v. Gate flags map to Busy or Clear.
-    // The PWM value comes from the model. ack is the board's LED reply.
+  // The PWM value comes from the ventilation controller.
     el('cards').innerHTML = [
       ['PM2.5 · µg/m³', reading.pm25],
       ['Forecast · 30 s', reading.forecast],
@@ -68,7 +68,7 @@ async function update() {
       ['LED accepted', live ? label[reading.ack?.led] : null]
     ].map(([k, v]) => '<article>' + k + '<strong>' + fmt(v) + '</strong></article>').join('');
     // Each decision a becomes a table row. Format missing cells x as a dash.
-    el('log').innerHTML = rows.slice(0, 12).map(a => '<tr>' + [clock(a), a.pm25, a.forecast, a.cars, a.mode, fan(a.fanspeed), relay(a.fan), relay(a.ack?.fan), label[a.ack?.led]].map(x => '<td>' + fmt(x) + '</td>').join('') + '</tr>').join('');
+    el('log').innerHTML = rows.slice(0, 12).map(a => '<tr>' + [clock(a), a.pm25, a.forecast, a.cars, a.mode, fan(a.fanspeed), relay(a.fan), relay(a.ack?.fan)].map(x => '<td>' + fmt(x) + '</td>').join('') + '</tr>').join('');
     // top is the chart ceiling. y converts concentration v into a vertical pixel.
     // prev stores the last valid point so a missing sample breaks the line.
     let top = Math.max(high * 1.15, ...rows.map(a => a.pm25)),

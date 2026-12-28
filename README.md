@@ -1,339 +1,61 @@
-# AirQuality – IoT-Based Preventive Ventilation System for Highway Tunnels
-
-## 1. Problem Statement
-
-Highway tunnels are enclosed environments with limited natural air circulation. Vehicle exhaust emissions, airborne dust and particulate matter can accumulate within these environments, particularly during periods of heavy traffic and congestion. Prolonged exposure to poor air quality poses a concern for tunnel maintenance personnel, road workers and other individuals working within these environments.
-
-Conventional reactive ventilation systems that operate solely based on predefined air pollution thresholds have several limitations.
-
-- **Delayed activation** – Ventilation is activated only after pollutant concentrations have reached a predefined threshold.
-- **Ventilation response time** – Even after activation, ventilation requires time to circulate air and remove accumulated pollutants.
-- **Lack of anticipation** – Increasing traffic density and rising pollutant concentrations may indicate an impending deterioration in air quality before a threshold is exceeded.
-- **Continued exposure** – Individuals within the tunnel may remain exposed to elevated pollutant concentrations throughout the detection and ventilation process.
-
-Alternatively, operating ventilation continuously may result in unnecessary energy consumption during periods of low traffic and acceptable air quality.
-
-This project proposes an IoT-based preventive ventilation system that incorporates real-time air quality monitoring, vehicle occupancy estimation and short-term particulate matter forecasting. These inputs enable the system to anticipate potential deterioration in air quality and activate ventilation before pollutant concentrations exceed predefined thresholds.
-
-The project aligns with **Sustainable Development Goal 8 (Decent Work and Economic Growth)**, particularly Target 8.8, which promotes safe and secure working environments for all workers.
-
-## 2. Objectives
-
-1. To develop an IoT-based monitoring system capable of collecting real-time PM2.5, temperature, humidity and vehicle occupancy data within a simulated highway tunnel environment.
-
-2. To estimate the number of vehicles within the tunnel using infrared sensors positioned at the entrance and exit.
-
-3. To implement a short-term PM2.5 forecasting algorithm using linear regression to anticipate changes in particulate matter concentration.
-
-4. To develop a preventive ventilation mechanism that automatically activates ventilation based on vehicle occupancy, predicted PM2.5 concentrations and current air quality conditions.
-
-5. To establish bidirectional communication between an ESP32 microcontroller and a Google Cloud Platform (GCP) virtual machine using MQTT.
-
-6. To develop a web-based dashboard for remote monitoring of environmental conditions, ventilation decisions, actuator states and historical sensor readings.
-
-## 3. Hardware Components
-
-| Component | Quantity | Purpose |
-|---|---:|---|
-| ESP32 NodeMCU | 1 | Collects sensor readings, communicates with the cloud server and controls actuators. |
-| HW-201 Infrared Sensor | 2 | Detects vehicles entering and exiting the tunnel. |
-| PMS5003 Particulate Matter Sensor | 1 | Measures airborne PM2.5 concentration. |
-| DHT11 | 1 | Measures ambient temperature and relative humidity. |
-| Relay Module | 1 | Controls the electrical supply to the ventilation fan. |
-| DC Fan | 1 | Represents the tunnel ventilation mechanism. |
-| Green LED | 1 | Indicates normal air quality or preventive ventilation. |
-| Yellow LED | 1 | Indicates moderate particulate matter concentration. |
-| Red LED | 1 | Indicates severe particulate matter concentration. |
-
-## 4. Working Principle
-
-### 4.1 Data Acquisition
-
-The ESP32 continuously collects environmental and traffic-related data from the connected sensors.
-
-- The PMS5003 measures PM2.5 concentration in micrograms per cubic metre (µg/m³).
-- The DHT11 measures ambient temperature (°C) and relative humidity (%).
-- The first HW-201 sensor detects vehicles entering the tunnel.
-- The second HW-201 sensor detects vehicles exiting the tunnel.
-
-The ESP32 consolidates the sensor readings into a JSON packet and publishes it to the MQTT broker every five seconds.
-
-### 4.2 Vehicle Occupancy Estimation
-
-The approximate number of vehicles currently occupying the tunnel is calculated by subtracting the cumulative number of exiting vehicles from the cumulative number of entering vehicles.
-
-    Vehicle Occupancy = Entrance Count - Exit Count
-
-An increase in vehicle occupancy may indicate an increase in potential pollutant generation, particularly during traffic congestion.
-
-The system incorporates several mechanisms to improve counting reliability.
-
-- A 40-millisecond debounce period reduces false detections caused by unstable sensor signals.
-- Each continuous obstruction is counted only once, preventing a stationary vehicle from being counted repeatedly.
-- An obstruction lasting five seconds or longer causes the occupancy estimate to be flagged as uncertain.
-- An exit count exceeding the entrance count also invalidates the occupancy estimate.
-
-When vehicle occupancy becomes uncertain, the system excludes it from the ventilation decision and continues monitoring PM2.5 concentrations.
-
-Vehicle occupancy serves as an indirect indicator of potential pollutant generation. Individual vehicle emission levels are not measured.
-
-### 4.3 Cloud Communication
-
-The ESP32 connects to the Internet through a Wi-Fi hotspot and communicates with an Eclipse Mosquitto MQTT broker hosted on a GCP Compute Engine virtual machine.
-
-MQTT communication between the ESP32 and the virtual machine is secured using TLS.
-
-| MQTT Topic | Publisher | Subscriber | Purpose |
-|---|---|---|---|
-| `airquality/zone1/live/telemetry` | ESP32 | Server | Transmits sensor readings and vehicle counts. |
-| `airquality/zone1/live/command` | Server | ESP32 | Transmits LED and ventilation relay commands. |
-| `airquality/zone1/live/state` | ESP32 | Server | Acknowledges the execution of actuator commands. |
-
-The Python backend subscribes to the telemetry topic, processes incoming readings and determines the appropriate actuator response.
-
-Each command is associated with a boot identifier and sequence number to prevent outdated commands from being applied to newer readings.
-
-### 4.4 PM2.5 Prediction
-
-The system employs simple linear regression to estimate the short-term trend of PM2.5 concentrations.
-
-The algorithm maintains a sliding window containing up to 60 seconds of historical PM2.5 measurements.
-
-A minimum of six valid measurements spanning at least 25 seconds is required before a prediction can be generated.
-
-The gradient of the regression line is calculated using the following equation.
-
-$$
-\beta =
-\frac{\sum_{i=1}^{n}(t_i-\bar{t})(p_i-\bar{p})}
-{\sum_{i=1}^{n}(t_i-\bar{t})^2}
-$$
-
-Where
-
-- $t_i$ represents the timestamp of a measurement.
-- $p_i$ represents the corresponding PM2.5 concentration.
-- $\bar{t}$ represents the mean timestamp.
-- $\bar{p}$ represents the mean PM2.5 concentration.
-- $\beta$ represents the estimated rate of change in PM2.5 concentration per second.
-
-The calculated gradient is then used to forecast the PM2.5 concentration 30 seconds into the future.
-
-$$
-PM_{predicted} = \max(0, PM_{current} + 30\beta)
-$$
-
-For preventive ventilation to be triggered by the prediction, the following conditions must be satisfied.
-
-1. The regression gradient is positive.
-2. The current PM2.5 concentration exceeds the concentration recorded two measurements earlier.
-3. The predicted PM2.5 concentration reaches or exceeds 50 µg/m³.
-4. The current PM2.5 concentration remains below 50 µg/m³.
-
-These conditions help reduce unnecessary activation resulting from temporary fluctuations or outdated upward trends.
-
-#### Example
-
-| Time (s) | PM2.5 (µg/m³) |
-|---:|---:|
-| 0 | 30 |
-| 5 | 33 |
-| 10 | 36 |
-| 15 | 39 |
-| 20 | 42 |
-| 25 | 45 |
-
-The estimated rate of increase is 0.6 µg/m³ per second.
-
-$$
-PM_{predicted} = 45 + (30 \times 0.6) = 63
-$$
-
-Although the current PM2.5 concentration remains below the activation threshold of 50 µg/m³, the predicted concentration exceeds it.
-
-The system therefore activates ventilation while the current air quality classification remains normal.
-
-### 4.5 Ventilation Control
-
-The system incorporates both preventive and reactive ventilation mechanisms.
-
-#### Preventive Ventilation
-
-Ventilation is activated before the measured PM2.5 concentration reaches the moderate threshold when either of the following conditions is satisfied.
-
-- The estimated number of vehicles within the tunnel reaches five or more.
-- The rising PM2.5 trend predicts a concentration of at least 50 µg/m³ within the next 30 seconds.
-
-#### Reactive Ventilation
-
-Ventilation is activated whenever the measured PM2.5 concentration reaches or exceeds 50 µg/m³, regardless of the vehicle occupancy estimate or predicted concentration.
-
-This provides a response mechanism for unexpected pollution events that cannot be anticipated by the forecasting algorithm.
-
-#### Actuator Decision Table
-
-| PM2.5 (µg/m³) | Condition | LED State | Fan State |
-|---|---|---|---|
-| < 50 | Normal air quality | Green | OFF |
-| < 50 | High vehicle occupancy | Green blinking | ON |
-| < 50 | Predicted deterioration | Green blinking | ON |
-| < 50 | Recovery period | Green blinking | ON |
-| 50–150 | Moderate particulate matter concentration | Yellow | ON |
-| > 150 | Severe particulate matter concentration | Red | ON |
-| Unavailable | Missing or invalid PM2.5 readings | OFF | OFF |
-
-Relative humidity exceeding 80% provides additional environmental context during moderate PM2.5 conditions. Temperature and humidity readings are also displayed on the dashboard.
-
-The ventilation fan is controlled through an active-LOW mechanical relay connected to GPIO21.
-
-| GPIO21 Output | Relay State | Fan State |
-|---|---|---|
-| HIGH | De-energised | OFF |
-| LOW | Energised | ON |
-
-The `fanspeed` variable represents the calculated ventilation demand. The physical relay supports binary ON/OFF switching and does not provide variable-speed PWM control.
-
-### 4.6 Ventilation Recovery
-
-Immediately deactivating ventilation when PM2.5 falls below the activation threshold may result in frequent switching when readings fluctuate around the threshold.
-
-To reduce unnecessary relay switching, the system implements hysteresis and a recovery period.
-
-Ventilation is deactivated when all applicable conditions are satisfied.
-
-- PM2.5 concentration falls to 40 µg/m³ or below.
-- Vehicle occupancy falls to three vehicles or fewer, provided the occupancy estimate is reliable.
-- No preventive ventilation trigger remains active.
-- Recovery conditions are maintained continuously for 20 seconds.
-
-The difference between activation and deactivation thresholds helps maintain stable ventilation behaviour.
-
-| Parameter | Activation | Deactivation |
-|---|---:|---:|
-| PM2.5 concentration | ≥ 50 µg/m³ | ≤ 40 µg/m³ |
-| Vehicle occupancy | ≥ 5 | ≤ 3 |
-| Recovery duration | Immediate | 20 seconds |
-
-### 4.7 Actuator Execution and Acknowledgement
-
-Upon receiving a valid MQTT command, the ESP32 updates the corresponding LED and relay outputs.
-
-An acknowledgement is subsequently published to the MQTT state topic, allowing the backend to determine whether the requested GPIO outputs have been applied.
-
-If the ESP32 fails to receive a valid command within 15 seconds, the actuator outputs are deactivated.
-
-The acknowledgement confirms software-level GPIO execution. Physical fan rotation cannot be independently verified without an additional feedback sensor.
-
-### 4.8 Dashboard and Data Storage
-
-The web-based dashboard provides a centralised interface for monitoring the tunnel environment and ventilation system.
-
-The dashboard displays the following information.
-
-- Current PM2.5 concentration
-- Predicted PM2.5 concentration
-- PM2.5 rate of change
-- Ambient temperature and relative humidity
-- Vehicle entrance and exit counts
-- Estimated vehicle occupancy
-- Current air quality classification
-- Calculated ventilation demand
-- Requested relay state
-- Acknowledged actuator state
-- Historical PM2.5 measurements
-- Ventilation decisions and recommended actions
-
-Sensor readings, predictions, ventilation decisions and actuator acknowledgements are stored in an SQLite database.
-
-Historical records can be exported in CSV format for further analysis.
-
-The dashboard also provides an isolated scenario testing interface that allows users to evaluate individual environmental conditions without affecting the physical actuators or live prediction history.
-
-## 5. Software Components
-
-| Technology | Purpose |
-|---|---|
-| Arduino C++ | ESP32 firmware and hardware interaction. |
-| Python | Backend processing, prediction and ventilation control. |
-| Eclipse Mosquitto | MQTT message broker. |
-| Paho MQTT | Python MQTT client for the backend. |
-| PubSubClient | MQTT client for the ESP32. |
-| SQLite | Persistent storage of sensor readings and ventilation decisions. |
-| HTML | Dashboard structure. |
-| CSS | Dashboard styling and layout. |
-| JavaScript | Dynamic dashboard updates and data visualisation. |
-| Google Cloud Platform | Hosting of the MQTT broker, backend and dashboard. |
-| systemd | Management and automatic startup of the backend service. |
-
-## 6. Project Files
-
-### Arduino
-
-| File | Description |
-|---|---|
-| `Arduino/TunnelAirQuality.ino` | Main ESP32 firmware. Handles sensor acquisition, vehicle counting, Wi-Fi connectivity, MQTT communication, LED control, relay activation and actuator acknowledgements. |
-| `Arduino/secrets.h` | Stores Wi-Fi credentials, MQTT connection details, authentication credentials and the TLS certificate authority. This file should remain private and be excluded from version control. |
-
-### Backend
-
-| File | Description |
-|---|---|
-| `server.py` | Main backend application. Receives MQTT telemetry, invokes the ventilation controller, stores readings, publishes actuator commands and serves the dashboard and HTTP API. |
-| `control.py` | Contains the air quality classification rules, linear regression algorithm, PM2.5 forecasting, preventive ventilation logic and recovery mechanism. |
-| `demo.py` | Performs offline tests to verify classification thresholds, prediction calculations, relay activation and recovery behaviour without operating physical hardware. |
-
-### Frontend
-
-| File | Description |
-|---|---|
-| `index/index.html` | Defines the dashboard structure, monitoring cards, scenario testing form, historical graph and decision table. |
-| `index/style.css` | Defines the visual appearance, colours, typography and responsive layout of the dashboard. |
-| `index/script.js` | Retrieves readings from the backend, updates dashboard components, renders historical measurements and processes scenario testing requests. |
-
-### Deployment and Documentation
-
-| File | Description |
-|---|---|
-| `update.sh` | Updates an existing backend deployment on the virtual machine. Creates backups, runs verification tests, replaces application files and restarts the systemd service. |
-| `README.md` | Documents the problem statement, objectives, system architecture, working principle and project files. |
-
-### Runtime Files
-
-The following files are generated or configured on the virtual machine during deployment and operation.
-
-| File | Description |
-|---|---|
-| `airquality_live.db` | SQLite database containing historical measurements, predictions, ventilation decisions and actuator acknowledgements. |
-| `.mqtt.env` | Stores the MQTT backend authentication password. |
-| `airquality.service` | systemd service configuration responsible for running the Python backend automatically. |
-
-## 7. System Limitations
-
-- The HW-201 sensors estimate vehicle occupancy but cannot distinguish vehicle types or determine individual emission levels.
-- Infrared detection accuracy may be affected by object colour, surface reflectivity, sensor alignment and closely spaced vehicles.
-- The linear regression algorithm assumes that recent PM2.5 trends continue over a short prediction horizon. Sudden environmental changes may reduce prediction accuracy.
-- The system monitors particulate matter and cannot independently identify hazardous gases, fires or the source of airborne particles.
-- The mechanical relay supports binary fan activation. Variable-speed ventilation would require a suitable motor controller.
-- Physical fan rotation cannot be confirmed through GPIO acknowledgement alone.
-- The ventilation control mechanism depends on network connectivity and the availability of the cloud server.
-- The classification thresholds, vehicle occupancy limits and recovery durations are configurable parameters selected for prototype demonstration.
-
-This project is a scaled-down IoT prototype intended to demonstrate the feasibility of preventive ventilation. Its thresholds and control mechanisms have not been validated for deployment in operational highway tunnels or safety-critical environments.
-
-## 8. How to Run the System
-
-### 8.1 Start the Cloud Server
-
-1. Log in to Google Cloud Console.
-2. Navigate to **Compute Engine → VM Instances**.
-3. Start the `air-quality-processing` virtual machine.
-4. Verify that the external IP address matches the MQTT broker address configured in `secrets.h`.
-
-### 8.2 Deploy the Application
-
-Open the virtual machine's SSH terminal and upload `AirQuality.zip` using the **Upload File** button.
-
-Execute the following commands to update the existing application installation.
+# CPC357 Project - Group Q
+
+## Installation, Setup and Execution Guide
+### Important: TunnelAirQuality/secrets.h
+The file above is not included in the gitHub repository as it includes sensitive information. Before executing any of the steps below, first create the file above, with the following structure:
+```bash
+#pragma once
+constexpr char WIFI_NAME[] = "YOUR_WIFI_SSID";
+constexpr char WIFI_PASS[] = "YOUR_WIFI_PASSWORD";
+constexpr char BROKER[] = "34.126.122.148";
+constexpr char MQTT_PASS[] = R"cfg(AirQuality2026)cfg";
+constexpr char CA_CERT[] = R"pem(-----BEGIN CERTIFICATE-----
+MIIDITCCAgmgAwIBAgIUZBZmiKpkgltGlswBfV8HgkaTvmIwDQYJKoZIhvcNAQEL
+BQAwGDEWMBQGA1UEAwwNQWlyUXVhbGl0eS1DQTAeFw0yNjEyMTkxNjE0MDJaFw0z
+NjEyMTYxNjE0MDJaMBgxFjAUBgNVBAMMDUFpclF1YWxpdHktQ0EwggEiMA0GCSqG
+SIb3DQEBAQUAA4IBDwAwggEKAoIBAQDP3ChH/7wEyjZcrhao7J3koDL7kNALCtHZ
+bsygiEgxfdI0gJodGqdyVdOz2lVS9AYILpNPELcCThI6MNAwyxVblDe5uMkkbV1f
+m38MtTK5CIXn2q9kg7lU8w2Ml6qSbbs8JN3vrbR2DHwKKKf3Z/WOmkWemiRO0jFf
+0BqMagfIYgzqRThEzfAt8MEua65eogV7Er6fpWF2EL5l3C9Zc3Ub0Cmfn3p7uk8s
+Vm07RvjazyyhNHsSerIeBJ9BS+w81RqHq5RilNRy0IHJkZgd/C/CYgt2Op9GrQpr
+l0oYwD0vU6g3CtC1xaswQj73vfOecywW3r3dZlemDxKL0NbdEQAZAgMBAAGjYzBh
+MB0GA1UdDgQWBBTWl74jombC9qKMy6BgEMOpkrleNzAfBgNVHSMEGDAWgBTWl74j
+ombC9qKMy6BgEMOpkrleNzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIB
+BjANBgkqhkiG9w0BAQsFAAOCAQEAYbckbKeNFNg3YKooA1MgbZ3BiJPN8682Ac1c
+cvBb8zoCvFQA4EukVXOhDJ5RGXgN/CfvGP0KW7Lk5qk1/erR9Tj6Us+5Gc8otUh4
+KSm3JUw1Z8vjv6p4ykNXO/CV3CHOlVQ0Kds4snHvVL29KeGT9A6Krq2ZLbA+AEcH
+mI0RDMhhkOWWU+FyN0w3dQvA4nNPoom+8FRvLaXCe3WO1lpiFHSk3JV2r3PO3oWa
+8OhtGvY1NosqZk7WWj4Xuotj1+tv68Xu1JgGbEutMGUDla+PJqellhlE/Ah1SHAL
+fX23sjEcWseLc9LJYHH3tAVRW8/8/EDzUWR2hpVBbw2S/TV3pw==
+-----END CERTIFICATE-----
+)pem";
+```
+
+Note that the broker IP and the MQTT password above comes from the configuration prepared for the demonstration. If the project is recreated entirely, replace the configuration above as needed.
+
+### 1. Firmware Installation and Setup
+This is for first time firmware installation and VM initialization. Visit https://console.cloud.google.com/compute/instances?project=triple-pottery-516002-a0 and create a VM. Name it `air-quality-processing`. The VM should be running on Ubuntu and any machine configuration is acceptable. 
+
+Start the VM. Open its SSH terminal, upload the project files via the upload function, then run:
+
+```bash
+cd ~/AirQuality
+bash install.sh
+```
+
+The installer will run the demo tests, create a Python virtual environment, installs the MQTT dependency, configure the Mosquitto ACL and credentials, register `airquality.service`, and start the backend on port `8000`.
+
+Upload the `TunnelAirQuality.ino` file to the NodeMCU controller via Arduino IDE (refer section 3).
+
+### 2. Firmware update
+If the firmware has been setup previously, but needs to be updated, do the following:
+1. Start the `air-quality-processing` VM and open its SSH terminal.
+2. Run
+```bash
+rm AirQuality.zip
+```
+to remove the old installation.
+3. Upload the new firmware and run:
 
 ```bash
 cd ~
@@ -342,69 +64,121 @@ python3 -m zipfile -e 'AirQuality.zip' "$stage"
 bash "$stage/AirQuality/update.sh"
 ```
 
-The update script automatically performs the following operations.
+The update script tests the application, backs up the existing files, replaces the backend and dashboard files, restarts the service, and verifies port `8000`.
 
-- Executes the application tests.
-- Backs up existing application files.
-- Updates the backend and dashboard files.
-- Restarts the application service.
-- Verifies that the dashboard is accessible on port 8000.
+4. Reupload the `TunnelAirQuality.ino` file to the NodeMCU if needed (refer section 3).
 
-Upon successful execution, the following message should appear.
+### 3. Uploading / reuploading the ESP32 firmware
 
-```text
-AirQuality update verified on port 8000.
-```
+1. Open `TunnelAirQuality/TunnelAirQuality.ino` in Arduino IDE.
+2. Set the Wi-Fi and MQTT values in `TunnelAirQuality/secrets.h`.
+3. Select the ESP32 board and COM port.
+4. Compile and upload the firmware.
+5. Open Serial Monitor at `115200` baud.
 
-This step is only required when deploying an updated version of the application. An existing installation with an active application service is required.
-
-### 8.3 Configure and Start the ESP32
-
-1. Activate the mobile hotspot.
-2. Open `TunnelAirQuality.ino` using Arduino IDE.
-3. Verify the Wi-Fi credentials, MQTT credentials and broker address in `secrets.h`.
-4. Select the appropriate ESP32 board and COM port.
-5. Compile and upload the firmware.
-6. Ensure both infrared sensors are unobstructed during initialisation.
-7. Open Serial Monitor at a baud rate of `115200` to observe sensor readings and communication status.
-
-Allow approximately 30 seconds for the particulate matter sensor to warm up.
-
-The firmware only needs to be uploaded again when its source code or configuration changes.
-
-### 8.4 Access the Monitoring Dashboard
-
-Open **Google Cloud Shell** and execute the following command to establish SSH port forwarding between Cloud Shell and the virtual machine.
+### 4. Starting up the project
+To start up the project (complete setup), perform the following:
+1. Visit https://console.cloud.google.com/compute/instances?project=triple-pottery-516002-a0 and start the VM
+2. Create an SSH tunnel from Google Cloud Shell:
 
 ```bash
 gcloud compute ssh air-quality-processing -- -4 -N \
--L 127.0.0.1:8080:127.0.0.1:8000
+  -L 127.0.0.1:8080:127.0.0.1:8000
 ```
 
-Keep the Cloud Shell terminal running throughout the monitoring session.
+Keep the command running, then open **Web Preview** on port `8080`.
 
-1. Select **Web Preview**.
-2. Select **Preview on port 8080**.
-3. Wait for the dashboard to display live sensor readings.
+3. Upload the ESP32 firmware to the NodeMCU (refer to section 3)
 
-The dashboard provides real-time environmental measurements, vehicle occupancy, predicted PM2.5 concentrations, ventilation decisions and actuator acknowledgements.
+## Database Data Dictionary
 
-### 8.5 Subsequent Startups
+The SQLite database (`airquality_live.db`) stores one telemetry row per accepted reading.
+Each reading belongs to one ESP32 session, references one reusable decision, and can have zero or more acknowledgements.
 
-Once the application and firmware have been successfully deployed, subsequent startups only require the following steps.
+All columns are required unless marked **nullable**.
+Timestamps are Unix seconds recorded by the server. 
+A missing value (`NULL`) is distinct from zero.
 
-1. Start the GCP virtual machine.
-2. Verify the MQTT broker address.
-3. Activate the mobile hotspot.
-4. Power on the ESP32.
-5. Establish SSH port forwarding using the command in Section 5.4.
-6. Open the monitoring dashboard through Web Preview.
+### AQ_Session
 
-The Mosquitto MQTT broker and AirQuality application service should start automatically when the virtual machine starts, provided both services are enabled.
+| Column | SQLite type | Description |
+|---|---|---|
+| SessionID | INTEGER | PK. Identifies one ESP32 startup. |
+| DeviceBoot | TEXT | Unique 16-character hexadecimal identifier sent by the ESP32. |
+| FirstReceivedAt | INTEGER | Time the server received the first accepted reading for this session, not the device boot time. |
 
-### 8.6 System Shutdown
+### AQ_Telemetry
 
-1. Disconnect the ESP32 and fan power supply.
-2. Press `Ctrl+C` in Google Cloud Shell to terminate SSH port forwarding.
-3. Stop the virtual machine through Google Cloud Console.
-4. Disable the mobile hotspot.
+The pair `(SessionID, SequenceNo)` is unique because the device restarts its sequence after each boot.
+
+| Column | SQLite type | Description |
+|---|---|---|
+| ReadingID | INTEGER | PK. Identifies a reading in server insertion order. |
+| SessionID | INTEGER | FK → `AQ_Session.SessionID`. |
+| SequenceNo | INTEGER | Device-assigned reading number within the session. |
+| ReceivedAt | INTEGER | Time the server received the reading. |
+| EntryCount | INTEGER | Cumulative vehicle entries detected by IR1 since startup. |
+| ExitCount | INTEGER | Cumulative vehicle exits detected by IR2 since startup. |
+| VehicleCount | INTEGER | Estimated vehicles inside: entry count minus exit count. **Nullable** if the count is unreliable or negative. |
+| EntryBlocked | INTEGER | Entry sensor at sampling time: 0 = clear, 1 = blocked. |
+| ExitBlocked | INTEGER | Exit sensor at sampling time: 0 = clear, 1 = blocked. |
+| PM25 | REAL | Measured PM2.5 concentration (µg/m³). **Nullable** if unavailable. |
+| Temperature | REAL | Air temperature (°C). **Nullable** if unavailable. |
+| Humidity | REAL | Relative humidity (%). **Nullable** if unavailable. |
+| ForecastPM25 | REAL | Predicted PM2.5 concentration 30 seconds ahead (µg/m³). **Nullable** without a valid trend. |
+| PMSlope | REAL | Estimated PM2.5 change per minute (µg/m³/min). **Nullable** without enough recent samples. |
+| DecisionID | INTEGER | FK → `AQ_Decision.DecisionID`. |
+| FanSpeed | INTEGER | Calculated ventilation demand (%), not measured fan speed. **Nullable** when PM2.5 is unavailable. |
+| QualityNote | TEXT | Describes input availability, including missing humidity or an excluded vehicle count. |
+
+### AQ_Decision
+
+Readings share a decision when all five non-key values match. The relay command is separate from the demand percentage.
+
+| Column | SQLite type | Description |
+|---|---|---|
+| DecisionID | INTEGER | PK. Identifies a reusable controller decision. |
+| AirQualityMode | TEXT | Controller classification, such as normal, preventive, moderate, severe, recovery or unavailable. |
+| LEDCode | TEXT | Commanded LED: `G` = green, `g` = blinking green, `Y` = yellow, `R` = red, `X` = off. |
+| FanOn | INTEGER | Commanded relay state: 0 = off, 1 = on. |
+| Reason | TEXT | Explains why the controller selected the response. |
+| ActionRecommendation | TEXT | Suggested action for the person in charge. |
+
+### AQ_Acknowledgement
+
+The server records each matching ESP32 reply received within 12 seconds of the reading.
+The dashboard and CSV show only the latest reply. A reply confirms the software command, not physical operation.
+
+| Column | SQLite type | Description |
+|---|---|---|
+| AcknowledgementID | INTEGER | PK. Identifies a reply in server insertion order. |
+| ReadingID | INTEGER | FK → `AQ_Telemetry.ReadingID`. Identifies the reading that triggered the command. |
+| LEDCode | TEXT | LED code confirmed by the ESP32, using the same codes as `AQ_Decision.LEDCode`. |
+| FanOn | INTEGER | Relay state confirmed by the ESP32: 0 = off, 1 = on. |
+| AcknowledgedAt | INTEGER | Time the server received the matching reply. |
+
+## File Logic
+
+- **`TunnelAirQuality/TunnelAirQuality.ino`** — ESP32 firmware that reads the air-quality and traffic sensors, counts incoming and outgoing vehicles, connects to Wi-Fi and MQTT, and applies actuator commands from the backend.
+
+- **`TunnelAirQuality/secrets.h`** — Stores the Wi-Fi credentials, MQTT broker address, authentication credentials, and TLS certificate used for secure ESP32-to-server communication.
+
+- **`control.py`** — Implements air-quality classification, linear-regression prediction of PM2.5 30 seconds ahead, preventive and reactive ventilation decisions, LED behaviour, and recovery/hysteresis logic.
+
+- **`storage.py`** — Creates the SQLite tables and converts legacy JSON readings on first startup. Each `AQ_Telemetry` row references an `AQ_Session` (ESP32 boot) and a reusable `AQ_Decision`. All matching replies go into `AQ_Acknowledgement`; the dashboard and CSV show only the latest per reading. Back up `airquality_live.db` before a manual upgrade. Deploy both `server.py` and `storage.py` together.
+
+- **`server.py`** — Runs the cloud backend. It receives and validates MQTT telemetry, calculates vehicle occupancy, calls the ventilation controller, stores historical data in SQLite, sends actuator commands to the ESP32, and serves the dashboard and HTTP API.
+
+- **`index/index.html`** — Defines the dashboard structure, including live sensor values, vehicle occupancy, ventilation status, historical charts, and scenario evaluation controls.
+
+- **`index/style.css`** — Defines the dashboard colours, typography, component layout, and responsive styling.
+
+- **`index/script.js`** — Retrieves data from the backend, updates live dashboard values, renders charts, and handles scenario evaluation.
+
+- **`demo.py`** — Runs predefined tests for PM2.5 classification, prediction behaviour, ventilation decisions, relay activation, and recovery logic without physical sensors.
+
+- **`live.acl`** — Defines MQTT publish and subscribe permissions for the ESP32 and backend on each MQTT topic.
+
+- **`install.sh`** — Performs the initial VM deployment: installs dependencies, configures MQTT access, creates the systemd service, starts the backend, and checks dashboard readiness.
+
+- **`update.sh`** — Updates an existing deployment by testing the code, backing up current files, replacing application files, restarting the backend service, and verifying the dashboard.

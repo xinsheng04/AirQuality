@@ -14,13 +14,25 @@ dest=$(systemctl show "$unit" -p WorkingDirectory --value)
 [ -n "$dest" ] && [ "$dest" != "$PWD" ] && [ -f "$dest/server.py" ] && [ -f "$dest/control.py" ] || { echo 'Check the service directory and extract into a separate folder.'; exit 1; }
 backup=$(mktemp -d "$dest/backup-XXXXXXXX")
 echo "Service $unit in $dest. Previous files saved under $backup"
-files=(server.py control.py index/index.html index/style.css index/script.js demo.py)
+files=(server.py storage.py control.py index/index.html index/style.css index/script.js demo.py)
 mkdir -p "$backup/index" "$dest/index"
 for f in "${files[@]}"; do
   if [ -f "$dest/$f" ]; then cp -p "$dest/$f" "$backup/$f"; fi
 done
 sudo -v
+copy_db(){
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys
+source = sqlite3.connect(sys.argv[1])
+source.backup(sqlite3.connect(sys.argv[2]))
+PY
+}
+database="$dest/airquality_live.db"
 restore(){
+  sudo systemctl stop "$unit"
+  if [ -f "$backup/ready" ]; then
+    copy_db "$backup/airquality_live.db" "$database" || exit 1
+  fi
   for f in "${files[@]}"; do
     if [ -f "$backup/$f" ]; then cp -p "$backup/$f" "$dest/$f"; else rm -f "$dest/$f"; fi
   done
@@ -28,6 +40,13 @@ restore(){
   echo 'Restored previous code.'
 }
 trap restore ERR
+sudo systemctl stop "$unit"
+if [ -f "$database" ]; then
+  copy_db "$database" "$backup/airquality_live.db"
+  touch "$backup/ready"
+  # Finish the one-time conversion before starting the HTTP health-check timer.
+  python3 -c 'import sqlite3, sys, storage; storage.initialize(sqlite3.connect(sys.argv[1]))' "$database"
+fi
 cp --parents "${files[@]}" "$dest/"
 sudo systemctl restart "$unit"
 python3 - <<'PY'

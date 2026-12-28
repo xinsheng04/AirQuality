@@ -1,4 +1,4 @@
-# TunnelAirQuality v1
+# This file stores the ACL rules for the live AirQuality MQTT topics.
 user esp32
 topic write airquality/zone1/live/telemetry
 topic write airquality/zone1/live/state

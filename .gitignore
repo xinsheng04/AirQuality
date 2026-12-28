@@ -2,3 +2,5 @@
 TunnelAirQuality/secrets.h
 .vscode/
 .github/
+.demo.py
+.test_storage.py

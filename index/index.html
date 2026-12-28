@@ -6,7 +6,7 @@
   <link rel=stylesheet href=style.css>
   <header>
     <script defer src="script.js"></script>
-    <b>TUNNEL 01 &nbsp; / &nbsp; LIVE CONTROLLER</b>
+    <b>TUNNEL MONITORING &nbsp; / &nbsp; LIVE CONTROLLER</b>
     <a href="./recent.csv">Export recent CSV</a>
     <span id=status>Connecting…</span>
   </header>
@@ -22,7 +22,7 @@
   </small>
   <section id=cards></section>
   <main>
-    <h3>Test a scenario · simulation only</h3>
+    <h3>Evaluate an air-quality scenario</h3>
     <form id=caseform>
       <label>PM2.5 (µg/m³)<input name=pm type=number min=0 max=65535 value=105 required>
       </label>
@@ -32,8 +32,8 @@
       </label>
       <button>Evaluate</button>
     </form>
-    <p id=preview>Choose a combination to preview the table rule. No device commands are sent.</p>
-    <small>Single sample only. The original preview shows the model LED. Live control uses red above 150 and blinking green during prevention or recovery.</small>
+    <p id=preview>Enter current conditions to evaluate the ventilation response.</p>
+    <small>Single-sample evaluation. Live control uses red above 150 and blinking green during prevention or recovery.</small>
   </main>
   <main>
     <h3>Measured PM2.5 · µg/m³</h3>
@@ -54,13 +54,12 @@
           <th>Demand</th>
           <th>Relay request</th>
           <th>GPIO applied</th>
-          <th>LED accepted</th>
         </tr>
       </thead>
       <tbody id=log>
       </tbody>
     </table>
   </main>
-  <small>Bench prototype. Acknowledgement means the board accepted the command. Particle readings cannot identify the
+  <small>Acknowledgement means the board accepted the command. Particle readings cannot identify the
     source or establish safe entry.</small>
 </html>

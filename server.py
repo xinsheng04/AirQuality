@@ -7,6 +7,7 @@ without changing the PM2.5 history or the LEDs.
 
 
 import os, json, sqlite3, threading, time, re, logging, csv, io
+from storage import initialize, save_reading
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import paho.mqtt.client as mqtt
@@ -28,15 +29,7 @@ lock = threading.Lock()
 # Both the MQTT client and the HTTP server use this SQLite database.
 db = sqlite3.connect("airquality_live.db", check_same_thread=False)
 
-# One row per reading in pm_log
-# - id gives the order in which the server saved the readings.
-# - boot identifies the ESP32 startup. seq counts readings since that startup.
-# - ts is the time the server received the reading in Unix seconds.
-# - body contains the measurements, forecast and ventilation decision as JSON.
-# - ack stays NULL until the ESP32 acknowledges the matching LED and relay command.
-db.execute(
-    "CREATE TABLE IF NOT EXISTS pm_log(id INTEGER PRIMARY KEY, boot TEXT, seq INTEGER, ts INTEGER, body TEXT, ack TEXT, UNIQUE(boot,seq))"
-)
+initialize(db)
 
 # Keep the last minute of PM2.5 readings for the 30-second forecast.
 engine = Controller()
@@ -94,21 +87,17 @@ def receive(client, userdata, message):
         with lock, db:
             if message.topic == base + "state":
                 # The ESP32 has 12 seconds from when we received the reading to reply.
-                stored_decision = db.execute(
-                    "SELECT body FROM pm_log WHERE boot=? AND seq=? AND ts>=?",
-                    (boot, seq, now - 12),
-                ).fetchone()
-                if stored_decision:
-                    # Compare the returned LED code with the one selected by control.py.
-                    # A matching reply confirms the command in software. It cannot verify the lamp.
-                    result = json.loads(stored_decision[0])
-                    if (packet["led"] == result["led"]
-                            and type(packet.get("fan")) is bool
-                            and packet["fan"] is result.get("fan")):
-                        db.execute(
-                            "UPDATE pm_log SET ack=? WHERE boot=? AND seq=?",
-                            (json.dumps(dict(led=packet["led"], fan=packet["fan"], at=now)), boot, seq),
-                        )
+                if isinstance(packet.get("led"), str) and type(packet.get("fan")) is bool:
+                    db.execute(
+                        """INSERT INTO AQ_Acknowledgement
+                           (ReadingID, LEDCode, FanOn, AcknowledgedAt)
+                           SELECT t.ReadingID, d.LEDCode, d.FanOn, ?
+                           FROM AQ_Telemetry t JOIN AQ_Session s USING(SessionID)
+                           JOIN AQ_Decision d USING(DecisionID)
+                           WHERE s.DeviceBoot=? AND t.SequenceNo=? AND t.ReceivedAt>=?
+                             AND d.LEDCode=? AND d.FanOn=?""",
+                        (now, boot, seq, now - 12, packet["led"], packet["fan"]),
+                    )
                 return
             if message.topic != base + "telemetry":
                 return
@@ -145,7 +134,8 @@ def receive(client, userdata, message):
                     return
             # Most recent sequence number for this boot. Ignore repeats and older arrivals.
             last_sample = db.execute(
-                "SELECT seq FROM pm_log WHERE boot=? ORDER BY seq DESC LIMIT 1", (boot,)
+                """SELECT SequenceNo FROM AQ_Telemetry JOIN AQ_Session USING(SessionID)
+                   WHERE DeviceBoot=? ORDER BY SequenceNo DESC LIMIT 1""", (boot,)
             ).fetchone()
             if last_sample and seq <= last_sample[0]:
                 return
@@ -169,25 +159,8 @@ def receive(client, userdata, message):
                 count_uncertain,
                 packet["humidity"],
             )
-            # Copy each sensor field into a new database record and add the decision below.
-            row = {
-                field: packet[field]
-                for field in (
-                    "in",
-                    "out",
-                    "pm25",
-                    "temperature",
-                    "humidity",
-                    "entry_blocked",
-                    "exit_blocked",
-                )
-            }
-            # Show an uncertain count as unavailable. Zero would imply an empty tunnel.
-            row.update(result, ts=now, cars=None if count_uncertain else cars)
-            db.execute(
-                "INSERT INTO pm_log VALUES(NULL,?,?,?,?,NULL)",
-                (boot, seq, now, json.dumps(row)),
-            )
+            row = {**packet, **result, "cars": None if count_uncertain else cars}
+            save_reading(db, boot, seq, now, row)
         # Command format: boot:seq:M3:led:fan. The ESP32 uses boot and seq to reply.
         # Send the relay state as 0 or 1. fanspeed stays on the dashboard.
         client.publish(base + "command", f"{boot}:{seq}:M3:{result['led']}:{int(result['fan'])}")
@@ -201,14 +174,33 @@ def records(limit):
     - limit is the maximum number of readings requested by the dashboard or CSV export.
     """
     with lock:
-        # body_json holds the saved reading and decision. Leave ack as None
-        # if the ESP32 has yet to confirm the LED and relay command in ack_json.
-        return [
-            dict(json.loads(body_json), ack=json.loads(ack_json) if ack_json else None)
-            for body_json, ack_json in db.execute(
-                "SELECT body,ack FROM pm_log ORDER BY id DESC LIMIT ?", (limit,)
+        cursor = db.cursor()
+        cursor.row_factory = sqlite3.Row
+        # Return only the latest confirmation, even if two arrived in the same second.
+        cursor.execute("""
+            SELECT EntryCount AS "in", ExitCount AS "out", PM25 AS pm25,
+                   Temperature AS temperature, Humidity AS humidity,
+                   EntryBlocked AS entry_blocked, ExitBlocked AS exit_blocked,
+                   AirQualityMode AS mode, d.LEDCode AS led, FanSpeed AS fanspeed,
+                   Reason AS reason, ActionRecommendation AS pic, QualityNote AS quality,
+                   d.FanOn AS fan, PMSlope AS slope, ForecastPM25 AS forecast,
+                   ReceivedAt AS ts, VehicleCount AS cars,
+                   a.LEDCode AS ack_led, a.FanOn AS ack_fan, a.AcknowledgedAt AS ack_at
+            FROM AQ_Telemetry t JOIN AQ_Decision d USING(DecisionID)
+            LEFT JOIN AQ_Acknowledgement a ON a.AcknowledgementID = (
+                SELECT MAX(AcknowledgementID) FROM AQ_Acknowledgement
+                WHERE ReadingID=t.ReadingID
             )
-        ]
+            ORDER BY t.ReadingID DESC LIMIT ?
+        """, (limit,))
+        rows = []
+        for record in cursor:
+            row = dict(record)
+            row["fan"] = bool(row["fan"])
+            led, fan, at = row.pop("ack_led"), row.pop("ack_fan"), row.pop("ack_at")
+            row["ack"] = None if at is None else dict(led=led, fan=bool(fan), at=at)
+            rows.append(row)
+        return rows
 
 
 class Handler(BaseHTTPRequestHandler):
