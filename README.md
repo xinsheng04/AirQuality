@@ -31,7 +31,7 @@ fX23sjEcWseLc9LJYHH3tAVRW8/8/EDzUWR2hpVBbw2S/TV3pw==
 )pem";
 ```
 
-Note that the broker IP and the MQTT password above comes from the configuration prepared for the demonstration. If the project is recreated entirely, replace the configuration above as needed.
+Note that the broker IP and the MQTT password above comes from the original deployment configuration. If the project is recreated entirely, replace the configuration above as needed.
 
 ### 1. Firmware Installation and Setup
 This is for first time firmware installation and VM initialization. Visit https://console.cloud.google.com/compute/instances?project=triple-pottery-516002-a0 and create a VM. Name it `air-quality-processing`. The VM should be running on Ubuntu and any machine configuration is acceptable. 
@@ -43,7 +43,7 @@ cd ~/AirQuality
 bash install.sh
 ```
 
-The installer will run the demo tests, create a Python virtual environment, installs the MQTT dependency, configure the Mosquitto ACL and credentials, register `airquality.service`, and start the backend on port `8000`.
+The installer will run the controller tests, create a Python virtual environment, installs the MQTT dependency, configure the Mosquitto ACL and credentials, register `airquality.service`, and start the backend on port `8000`.
 
 Upload the `TunnelAirQuality.ino` file to the NodeMCU controller via Arduino IDE (refer section 3).
 
@@ -128,12 +128,11 @@ The pair `(SessionID, SequenceNo)` is unique because the device restarts its seq
 | ForecastPM25 | REAL | Predicted PM2.5 concentration 30 seconds ahead (µg/m³). **Nullable** without a valid trend. |
 | PMSlope | REAL | Estimated PM2.5 change per minute (µg/m³/min). **Nullable** without enough recent samples. |
 | DecisionID | INTEGER | FK → `AQ_Decision.DecisionID`. |
-| FanSpeed | INTEGER | Calculated ventilation demand (%), not measured fan speed. **Nullable** when PM2.5 is unavailable. |
 | QualityNote | TEXT | Describes input availability, including missing humidity or an excluded vehicle count. |
 
 ### AQ_Decision
 
-Readings share a decision when all five non-key values match. The relay command is separate from the demand percentage.
+Readings share a decision when all five non-key values match.
 
 | Column | SQLite type | Description |
 |---|---|---|
@@ -169,11 +168,11 @@ The dashboard and CSV show only the latest reply. A reply confirms the software 
 
 - **`server.py`** — Runs the cloud backend. It receives and validates MQTT telemetry, calculates vehicle occupancy, calls the ventilation controller, stores historical data in SQLite, sends actuator commands to the ESP32, and serves the dashboard and HTTP API.
 
-- **`index/index.html`** — Defines the dashboard structure, including live sensor values, vehicle occupancy, ventilation status, historical charts, and scenario evaluation controls.
+- **`index/index.html`** — Defines the dashboard structure, including live sensor values, vehicle occupancy, ventilation status, the PM2.5 chart, and the decision log.
 
 - **`index/style.css`** — Defines the dashboard colours, typography, component layout, and responsive styling.
 
-- **`index/script.js`** — Retrieves data from the backend, updates live dashboard values, renders charts, and handles scenario evaluation.
+- **`index/script.js`** — Retrieves data from the backend, updates live dashboard values, and renders the chart and decision log.
 
 - **`demo.py`** — Runs predefined tests for PM2.5 classification, prediction behaviour, ventilation decisions, relay activation, and recovery logic without physical sensors.
 

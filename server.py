@@ -1,8 +1,6 @@
 """Receive the ESP32 readings, save the ventilation decision and update the dashboard.
 
-Each live reading goes through Controller.step() in control.py. The dashboard
-can also call classify() through /preview to try a single set of readings
-without changing the PM2.5 history or the LEDs.
+Each live reading goes through Controller.step() in control.py.
 """
 
 
@@ -11,8 +9,7 @@ from storage import initialize, save_reading
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import paho.mqtt.client as mqtt
-from control import Controller, MODERATE_LIMIT, SEVERE_LIMIT, classify
-from urllib.parse import urlsplit, parse_qs
+from control import Controller, MODERATE_LIMIT, SEVERE_LIMIT
 
 # MQTT topics used by the ESP32 and the server
 # Topic     | Sender | Contents
@@ -148,10 +145,10 @@ def receive(client, userdata, message):
             # cars = IR1_count (entry) - IR2_count (exit)
             cars = packet["in"] - packet["out"]
             # More exits than entries would give a negative vehicle count.
-            # Exclude an unreliable count from the demand calculation and still use PM2.5.
+            # Exclude an unreliable count from relay decisions and still use PM2.5.
             count_uncertain = bool(packet["uncertain"] or cars < 0)
             # Use the time the ESP32 took the reading to calculate the PM2.5 trend.
-            # result includes the 30-second forecast, calculated demand, relay request and LED code.
+            # result includes the 30-second forecast, relay request and LED code.
             result = engine.step(
                 packet["epoch"],
                 packet["pm25"],
@@ -162,7 +159,7 @@ def receive(client, userdata, message):
             row = {**packet, **result, "cars": None if count_uncertain else cars}
             save_reading(db, boot, seq, now, row)
         # Command format: boot:seq:M3:led:fan. The ESP32 uses boot and seq to reply.
-        # Send the relay state as 0 or 1. fanspeed stays on the dashboard.
+        # Send the relay state as 0 or 1.
         client.publish(base + "command", f"{boot}:{seq}:M3:{result['led']}:{int(result['fan'])}")
     except (ValueError, TypeError, KeyError, OverflowError):
         logging.warning("Malformed packet skipped")
@@ -181,7 +178,7 @@ def records(limit):
             SELECT EntryCount AS "in", ExitCount AS "out", PM25 AS pm25,
                    Temperature AS temperature, Humidity AS humidity,
                    EntryBlocked AS entry_blocked, ExitBlocked AS exit_blocked,
-                   AirQualityMode AS mode, d.LEDCode AS led, FanSpeed AS fanspeed,
+                   AirQualityMode AS mode, d.LEDCode AS led,
                    Reason AS reason, ActionRecommendation AS pic, QualityNote AS quality,
                    d.FanOn AS fan, PMSlope AS slope, ForecastPM25 AS forecast,
                    ReceivedAt AS ts, VehicleCount AS cars,
@@ -213,10 +210,8 @@ class Handler(BaseHTTPRequestHandler):
         ------------|----------------------------------------------------
         /           | Dashboard page
         /api        | Latest 120 readings and the two PM2.5 thresholds
-        /preview    | Classification for one set of user inputs
         /recent.csv | Up to 17,280 readings in chronological order
         """
-        # Use the route alone here. Only the preview needs query parameters.
         path = self.path.split("?")[0]
         # data holds the response in bytes. content_type tells the browser how to read it.
         if path == "/api":
@@ -227,20 +222,6 @@ class Handler(BaseHTTPRequestHandler):
                      now=int(time.time()), rows=records(120), limit=MODERATE_LIMIT, high=SEVERE_LIMIT)
             ).encode()
             content_type = "application/json"
-        elif path == "/preview":
-            # Preview one reading without adding it to the live trend or sending a command.
-            try:
-                # Each query parameter has a list of values. Take the first value for each field.
-                query = parse_qs(urlsplit(self.path).query)
-                # pm is PM2.5 in µg/m³, rh is relative humidity (%) and cars is occupancy.
-                pm, rh, cars = (int(query[field][0]) for field in ("pm", "rh", "cars"))
-                if not (0 <= pm <= 65535 and 0 <= rh <= 100 and 0 <= cars <= 1000):
-                    raise ValueError()
-                data = json.dumps(classify(pm, rh, cars)).encode()
-                content_type = "application/json"
-            except (ValueError, KeyError, IndexError):
-                # A missing, non-integer or out-of-range input makes the preview invalid.
-                return self.send_error(400)
         elif path == "/recent.csv":
             # At a five-second interval, 17,280 rows cover one day.
             rows = records(17280)
@@ -285,8 +266,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    # Without MQTT_PASSWORD the dashboard can still show saved readings and
-    # run the preview. No new readings or LED and relay commands pass through this server.
+    # Without MQTT_PASSWORD the dashboard can still show saved readings. No new readings or LED and relay commands pass through this server.
     if os.environ.get("MQTT_PASSWORD"):
         # The Python MQTT client runs on the VM alongside Mosquitto.
         client = mqtt.Client(

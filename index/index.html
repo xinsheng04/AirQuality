@@ -1,65 +1,48 @@
 <!doctype html>
-<html lang=en>
-  <meta charset=utf-8>
-  <meta name=viewport content="width=device-width,initial-scale=1">
-  <title>AirQuality · Tunnel 01 · Preventive ventilation</title>
-  <link rel=stylesheet href=style.css>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Tunnel 01 - Air quality and ventilation</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="script.js"></script>
+</head>
+<body>
   <header>
-    <script defer src="script.js"></script>
-    <b>TUNNEL MONITORING &nbsp; / &nbsp; LIVE CONTROLLER</b>
+    <b>Tunnel 01</b>
+    <span>Air quality &amp; ventilation</span>
+    <span id="status" role="status">Connecting…</span>
     <a href="./recent.csv">Export recent CSV</a>
-    <span id=status>Connecting…</span>
   </header>
-  <aside>
-    <h1 id=mode>Waiting for ESP32</h1>
-    <p id=reason>Start with both gates clear and the tunnel empty.</p>
-    <p id=quality></p>
-    <p id=pic></p>
-  </aside>
-  <small>
-    Fan demand is calculated. GPIO21 switches the relay ON or OFF. Rotation is not measured.
-    The PIC messages appear here and in the log.
-  </small>
-  <section id=cards></section>
   <main>
-    <h3>Evaluate an air-quality scenario</h3>
-    <form id=caseform>
-      <label>PM2.5 (µg/m³)<input name=pm type=number min=0 max=65535 value=105 required>
-      </label>
-      <label>Humidity (%)<input name=rh type=number min=0 max=100 value=69 required>
-      </label>
-      <label>Vehicles<input name=cars type=number min=0 max=1000 value=3 required>
-      </label>
-      <button>Evaluate</button>
-    </form>
-    <p id=preview>Enter current conditions to evaluate the ventilation response.</p>
-    <small>Single-sample evaluation. Live control uses red above 150 and blinking green during prevention or recovery.</small>
+    <div class="overview">
+      <aside>
+        <b>Ventilation status</b>
+        <h1 id="mode">Waiting for controller</h1>
+        <p id="reason">Current outputs unknown.</p>
+        <p id="quality"></p>
+        <p id="pic"></p>
+      </aside>
+      <section class="chart">
+        <h2>Measured PM2.5 (µg/m³)</h2>
+        <svg id="plot" viewBox="0 0 900 170" preserveAspectRatio="none" aria-label="PM2.5 history"></svg>
+        <small id="legend">Waiting for measurements</small>
+      </section>
+    </div>
+    <section id="cards" aria-label="Tunnel readings"></section>
+    <section class="history">
+      <h2>Decisions and acknowledgements</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Local time</th><th>Current PM2.5</th><th>Predicted PM2.5 (30s)</th><th>Tunnel Occupancy</th>
+            <th>Mode</th><th>Fan Command</th><th>Fan Relay Status</th>
+          </tr></thead>
+          <tbody id="log"></tbody>
+        </table>
+      </div>
+    </section>
   </main>
-  <main>
-    <h3>Measured PM2.5 · µg/m³</h3>
-    <svg id=plot viewBox="0 0 900 170" preserveAspectRatio="none">
-    </svg>
-    <small id=legend>Waiting for measurements</small>
-  </main>
-  <main>
-    <h3>Decisions and acknowledgements</h3>
-    <table>
-      <thead>
-        <tr>
-          <th>Local time</th>
-          <th>PM2.5</th>
-          <th>+30 s</th>
-          <th>Inside</th>
-          <th>Mode</th>
-          <th>Demand</th>
-          <th>Relay request</th>
-          <th>GPIO applied</th>
-        </tr>
-      </thead>
-      <tbody id=log>
-      </tbody>
-    </table>
-  </main>
-  <small>Acknowledgement means the board accepted the command. Particle readings cannot identify the
-    source or establish safe entry.</small>
+  <footer>Acknowledgement confirms command acceptance, not fan rotation. Particle readings cannot identify the source or establish safe entry.</footer>
+</body>
 </html>

@@ -1,6 +1,6 @@
 """Turn the acquired measurements into an LED output and fan control.
 
-The dashboard preview calls classify() with a single reading. Live telemetry goes
+Live telemetry goes
 through Controller.step() first so it can use the recent PM2.5 trend.
 """
 
@@ -20,14 +20,14 @@ MODERATE_LIMIT = 50  # The moderate air quality status threshold starts here.
 SEVERE_LIMIT = 150  # The severe air quality status threshold starts here.
 HIGH_HUMIDITY_LIMIT = 80  # Humidity above 80% triggers an additional warning during moderate pollution.
 
-# The relay switches fully ON or OFF. fanspeed remains the calculated demand.
+# The relay switches fully ON or OFF.
 START_CARS = 5  # Start early for five reliably counted vehicles.
 RELEASE_CARS = 3  # Require occupancy to fall before switching off.
 RELEASE_PM = 40  # PM2.5 recovery threshold in µg/m³.
 CLEAR_SECONDS = 20  # Require continuous recovery to avoid rapid switching.
 
 # LED behavior constants
-# The single-reading preview keeps the original LED codes. Live outputs are selected in step().
+# Live outputs are selected in step().
 LED_GREEN: str = "G"
 LED_YELLOW: str = "Y"
 LED_BLINKING_YELLOW: str = "y"
@@ -42,7 +42,7 @@ def classify(
     forecast: float | None = None,
     pmTrendIsRising: bool = False
 ) -> dict:
-    """Choose an LED response for PM reading and estimate how much ventilation to request.
+    """Choose an LED response for PM reading.
 
     - pm is measured PM2.5
     - rh is relative humidity (%)
@@ -50,7 +50,7 @@ def classify(
         vehicle_count = IR1_count (entry) - IR2_count (exit)
     - forecast is projected PM2.5 reading for the next 30 seconds
     - pmTrendIsRising: indicates if the PM2.5 trend is rising
-    The prediction raises the calculated demand and can start the relay in step().
+    The prediction can start the relay in step().
     """
     notes = []  # Explain why a reading was excluded without hiding other measurements.
     if rh is None:
@@ -58,22 +58,17 @@ def classify(
     if vehicle_count is None:
         notes.append("Vehicle count excluded")
 
-    # Cap occupancy's contribution at ten cars.
-    counted_vehicles = 0 if vehicle_count is None else min(vehicle_count, 10)
-
-    def build_dashboard_record(mode, led, fanspeed, reason, pic):
+    def build_dashboard_record(mode, led, reason, pic):
         """Build a dashboard record and board command.
 
         - mode: identifies the current air quality classification
-        - reason: explains the selected classification or ventilation demand.
+        - reason: explains the selected classification.
         - led: specifies which LED should illuminate and whether it should blink.
-        - fanspeed: calculated demand percentage. The relay receives a separate ON/OFF command.
         - pic: recommends an action for the person in charge
         """
         return dict(
             mode=mode,
             led=led,
-            fanspeed=fanspeed,
             reason=reason,
             pic=pic,
             quality=" · ".join(notes) or "Inputs available",
@@ -85,7 +80,6 @@ def classify(
         return build_dashboard_record(
             "Unavailable",
             LED_OFF,
-            None,
             "Waiting for PM data",
             "Check the sensor and power supply.",
         )
@@ -93,7 +87,6 @@ def classify(
         return build_dashboard_record(
             "Severe PM2.5",
             LED_BLINKING_YELLOW,
-            100,
             "PM above 150",
             "Warn drivers and request a tunnel assessment by the PIC.",
         )
@@ -109,27 +102,22 @@ def classify(
             if rh is None
             else "above 80%" if rh > HIGH_HUMIDITY_LIMIT else "at or below 80%"
         )
-        # Start at 55%, add three points per car and about one per 10 µg/m³ above 50.
-        demand = min(90, 55 + 3 * counted_vehicles + round((pm - MODERATE_LIMIT) * 0.1))
         return build_dashboard_record(
             mode,
             LED_YELLOW,
-            demand,
             "PM from 50 to 150 with RH " + humidity_note,
             "Monitor visibility and review the logged alert.",
         )
 
     # Act early in the model while the current reading still qualifies for green.
     early = pmTrendIsRising and forecast is not None and forecast >= MODERATE_LIMIT
-    demand = min(45, 15 + 3 * counted_vehicles + (10 if early else 0))
     return build_dashboard_record(
         "Normal / idle",
         LED_GREEN,
-        demand,
         (
-            "Rising PM forecast reaches 50. Baseline raised."
+            "Rising PM forecast reaches 50."
             if early
-            else "PM below 50. Baseline scales with occupancy."
+            else "PM below 50."
         ),
         (
             "Continue monitoring."
@@ -194,7 +182,6 @@ class Controller:
         # pm > history[-3][1]: the current reading is higher than two readings ago
         rising = slope is not None and slope > 0 and pm > history[-3][1]
         decision = classify(pm, rh, None if uncertain else occupancy, forecast, rising)
-        # Preserve the demand calculation above. The mechanical relay needs a separate boolean.
         early = rising and forecast is not None and forecast >= MODERATE_LIMIT
         traffic = not uncertain and occupancy >= START_CARS
         decision["fan"] = pm is not None and (pm >= MODERATE_LIMIT or early or traffic)

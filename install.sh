@@ -22,7 +22,7 @@ python3 -m venv .venv
 umask 077
 python3 - <<'PY'
 import getpass,os
-p=getpass.getpass('Mosquitto backend password (Enter to keep existing or start preview only): ')
+p=getpass.getpass('Mosquitto backend password (Enter to keep existing or show stored readings only): ')
 if p:
     with open('.mqtt.env.new','w') as f:
         os.fchmod(f.fileno(),0o600)
@@ -46,7 +46,7 @@ if [ -s .mqtt.env ]; then
     fi
   fi
 else
-  echo 'Preview only. Run bash install.sh again with the backend password for live data.'
+  echo 'Stored readings only. Run bash install.sh again with the backend password for live data.'
 fi
 if sudo test -f /etc/systemd/system/airquality.service; then
   sudo cp -p /etc/systemd/system/airquality.service "/etc/systemd/system/airquality.service.before-install-$(date +%s)"

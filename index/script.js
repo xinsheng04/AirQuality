@@ -1,6 +1,6 @@
 // Look up the dashboard element with the requested HTML id.
 const el = id => document.getElementById(id);
-// Translate the preview and firmware LED codes for display.
+// Translate the firmware LED codes for display.
 const label = {
   G: 'Green',
   g: 'Green blinking',
@@ -11,23 +11,23 @@ const label = {
 };
 // Preserve zero readings. Only missing values get a dash.
 const fmt = value => value ?? '—';
+// Normalize separators in current and historical controller messages.
+const displayText = value => value?.replace(/\s*\u00b7\s*/g, ' — ');
 // Convert the VM's Unix seconds into the viewer's local time.
 const clock = sample => new Date(sample.ts * 1000).toLocaleTimeString();
-// Format the requested ventilation demand percentage.
-const fan = percent => percent == null ? '—' : percent + '%';
 // A missing response does not mean the relay is off.
 const relay = value => value == null ? '—' : value ? 'ON' : 'OFF';
-// Evaluate the submitted air-quality scenario.
-el('caseform').onsubmit = async function evaluateScenario(event) {
-  event.preventDefault();
-  try {
-    // The response evaluates the supplied conditions without changing live telemetry.
-    let reading = await (await fetch('./preview?' + new URLSearchParams(new FormData(event.target)))).json();
-    el('preview').textContent = [reading.mode, fan(reading.fanspeed), reading.reason, reading.pic, reading.quality].join(' · ');
-  } catch {
-    el('preview').textContent = 'Scenario evaluation unavailable'
-  }
-};
+// Never leave old output states visible when the controller is unavailable.
+function clearTelemetry(message) {
+  el('status').classList.remove('live');
+  el('mode').style.color = '';
+  el('mode').textContent = message;
+  el('reason').textContent = 'Current outputs unknown.';
+  el('quality').textContent = '';
+  el('pic').textContent = '';
+  for (const id of ['cards', 'plot', 'log']) el(id).replaceChildren();
+  el('legend').textContent = 'Waiting for measurements';
+}
 // Poll after the previous request finishes so slow responses cannot overlap.
 async function update() {
   try {
@@ -42,33 +42,32 @@ async function update() {
     } = await (await fetch('./api', {
       signal: AbortSignal.timeout(4500)
     })).json(), reading = rows[0], live = broker && reading && reading.fan != null && now - reading.ts < 15;
-    el('status').textContent = !broker ? 'MQTT disconnected' : live ? '● Live' : reading ? 'Stale' : 'Waiting for data';
-    if (!reading) return;
-    el('mode').textContent = live ? reading.mode : 'Telemetry offline';
-    el('reason').textContent = clock(reading) + ' · ' + (live ? reading.reason : 'Last sample shown below. Current outputs unknown.');
+    el('status').textContent = !broker ? 'MQTT disconnected' : live ? 'Live' : reading ? 'Stale' : 'Waiting for data';
+    el('status').classList.toggle('live', Boolean(live));
+    if (!reading) return clearTelemetry('No telemetry available');
+    el('mode').textContent = live ? displayText(reading.mode) : 'Telemetry offline';
+    el('reason').textContent = clock(reading) + ' — ' + (live ? displayText(reading.reason) : 'Last sample shown below. Current outputs unknown.');
     el('mode').style.color = live ? ({
       G: '#75e2cf', g: '#75e2cf', R: '#ff9797'
     }[reading.led] || '#ffcc76') : '#c3d4df';
-    el('quality').textContent = live ? reading.quality : '';
-    el('pic').textContent = live ? 'PIC · ' + reading.pic : '';
+    el('quality').textContent = live ? displayText(reading.quality) : '';
+    el('pic').textContent = live ? 'PIC: ' + displayText(reading.pic) : '';
     // Each card pairs a title k with a value v. Gate flags map to Busy or Clear.
-  // The PWM value comes from the ventilation controller.
     el('cards').innerHTML = [
-      ['PM2.5 · µg/m³', reading.pm25],
-      ['Forecast · 30 s', reading.forecast],
-      ['Trend · µg/m³/min', reading.slope],
-      ['Vehicles inside', reading.cars ?? 'Uncertain'],
-      ['In / out', reading.in + ' / ' + reading.out],
-      ['Entrance / exit', [reading.entry_blocked, reading.exit_blocked].map(v => v ? 'Busy' : 'Clear').join(' / ')],
-      ['Temperature · °C', reading.temperature],
-      ['Humidity · %', reading.humidity],
-      ['Demand', live ? fan(reading.fanspeed) : null],
-      ['Relay request', live ? relay(reading.fan) : null],
-      ['GPIO applied', live ? (reading.ack ? relay(reading.ack.fan) : 'Pending') : null],
-      ['LED accepted', live ? label[reading.ack?.led] : null]
+      ['Current PM2.5 (µg/m³)', reading.pm25],
+      ['Predicted PM2.5 (30s) [µg/m³]', reading.forecast],
+      ['Pollution Trend (µg/m³/min)', reading.slope],
+      ['Tunnel Occupancy', reading.cars ?? 'Uncertain'],
+      ['Total Entries / Exits', fmt(reading.in) + ' / ' + fmt(reading.out)],
+      ['Entrance / Exit Sensors', [reading.entry_blocked, reading.exit_blocked].map(v => v == null ? '—' : v ? 'Busy' : 'Clear').join(' / ')],
+      ['Temperature (°C)', reading.temperature],
+      ['Relative Humidity (%)', reading.humidity],
+      ['Fan Command', live ? relay(reading.fan) : null],
+      ['Fan Relay Status', live ? (reading.ack ? relay(reading.ack.fan) : 'Pending') : null],
+      ['Warning Light Status', live ? label[reading.ack?.led] : null]
     ].map(([k, v]) => '<article>' + k + '<strong>' + fmt(v) + '</strong></article>').join('');
     // Each decision a becomes a table row. Format missing cells x as a dash.
-    el('log').innerHTML = rows.slice(0, 12).map(a => '<tr>' + [clock(a), a.pm25, a.forecast, a.cars, a.mode, fan(a.fanspeed), relay(a.fan), relay(a.ack?.fan)].map(x => '<td>' + fmt(x) + '</td>').join('') + '</tr>').join('');
+    el('log').innerHTML = rows.slice(0, 12).map(a => '<tr>' + [clock(a), a.pm25, a.forecast, a.cars, displayText(a.mode), relay(a.fan), relay(a.ack?.fan)].map(x => '<td>' + fmt(x) + '</td>').join('') + '</tr>').join('');
     // top is the chart ceiling. y converts concentration v into a vertical pixel.
     // prev stores the last valid point so a missing sample breaks the line.
     let top = Math.max(high * 1.15, ...rows.map(a => a.pm25)),
@@ -90,14 +89,10 @@ async function update() {
       } else prev = null
     });
     el('plot').innerHTML = svg;
-    el('legend').textContent = 'Oldest first · ' + rows.length + ' samples · limit ' + limit + ' · upper boundary ' + high;
+    el('legend').textContent = 'Oldest first — ' + rows.length + ' samples — limit ' + limit + ' — upper boundary ' + high;
   } catch {
-    el('quality').textContent = '';
-    el('pic').textContent = '';
     el('status').textContent = 'Disconnected';
-    el('mode').textContent = 'Dashboard offline';
-    el('reason').textContent = 'Outputs unknown';
-    el('cards').replaceChildren()
+    clearTelemetry('Dashboard offline');
   } finally {
     setTimeout(update, 2500)
   }
