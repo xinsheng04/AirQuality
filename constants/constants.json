@@ -1,0 +1,66 @@
+{
+  "pm25": {
+    "moderate": 50,
+    "severe": 150,
+    "release": 40
+  },
+  "traffic": {
+    "start_cars": 5,
+    "release_cars": 3
+  },
+  "clear_seconds": 20,
+  "high_humidity_percent": 80,
+  "trend": {
+    "window_seconds": 60,
+    "max_gap_seconds": 12,
+    "min_samples": 6,
+    "min_span_seconds": 25,
+    "forecast_seconds": 30
+  },
+  "outputs": {
+    "unavailable": { "code": "X", "lamp": "off",    "blink": false, "pwm": 0 },
+    "normal":      { "code": "G", "lamp": "green",  "blink": false, "pwm": 0 },
+    "preventive":  { "code": "g", "lamp": "green",  "blink": true,  "pwm": 128 },
+    "moderate":    { "code": "Y", "lamp": "yellow", "blink": false, "pwm": 191 },
+    "severe":      { "code": "R", "lamp": "red",    "blink": false, "pwm": 255 }
+  },
+  "telemetry": {
+    "protocol": 3,
+    "topic_prefix": "airquality/zone1/live/",
+    "interval_seconds": 5,
+    "stale_seconds": 15,
+    "command_seconds": 9,
+    "ack_seconds": 12,
+    "clock_skew_seconds": 10,
+    "max_packet_bytes": 768
+  },
+  "sensors": {
+    "temperature": [0, 50],
+    "humidity": [0, 100],
+    "pm25": [0, 65535]
+  },
+  "dashboard": {
+    "history_rows": 120,
+    "log_rows": 12,
+    "export_rows": 17280,
+    "poll_ms": 2500,
+    "timeout_ms": 4500
+  },
+  "server": {
+    "http_port": 8000,
+    "mqtt_port": 1883,
+    "keepalive_seconds": 30
+  },
+  "device": {
+    "pins": { "entry": 36, "exit": 39, "dht": 32, "pm_rx": 35, "pm_tx": 17, "fan": 21, "red": 19, "yellow": 22, "green": 23 },
+    "debounce_ms": 40,
+    "obstruction_ms": 5000,
+    "climate_interval_ms": 3000,
+    "pm_timeout_ms": 10000,
+    "pm_warmup_ms": 30000,
+    "blink_half_period_ms": 500,
+    "mqtt_retry_ms": 7000,
+    "mqtt_port": 8883,
+    "keepalive_seconds": 20
+  }
+}

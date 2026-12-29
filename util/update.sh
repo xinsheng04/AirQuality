@@ -1,7 +1,13 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-python3 demo.py
+ROOT_DIR=$(cd .. && pwd)
+cd "$ROOT_DIR"
+files=(server.py storage.py control.py constants/constants.json constants/constants.h index/index.html index/style.css index/script.js util/__init__.py util/settings.py util/demo.py util/generate_firmware.py util/healthcheck.py util/test_control.py util/test_storage.py)
+for f in "${files[@]}"; do
+  [ -f "$f" ] || { echo "Missing update file: $f" >&2; exit 1; }
+done
+python3 -m util.demo
 unit=
 for name in AirQuality airquality; do
   if systemctl is-active --quiet "$name.service"; then
@@ -14,10 +20,11 @@ dest=$(systemctl show "$unit" -p WorkingDirectory --value)
 [ -n "$dest" ] && [ "$dest" != "$PWD" ] && [ -f "$dest/server.py" ] && [ -f "$dest/control.py" ] || { echo 'Check the service directory and extract into a separate folder.'; exit 1; }
 backup=$(mktemp -d "$dest/backup-XXXXXXXX")
 echo "Service $unit in $dest. Previous files saved under $backup"
-files=(server.py storage.py control.py index/index.html index/style.css index/script.js demo.py)
-mkdir -p "$backup/index" "$dest/index"
 for f in "${files[@]}"; do
-  if [ -f "$dest/$f" ]; then cp -p "$dest/$f" "$backup/$f"; fi
+  if [ -f "$dest/$f" ]; then
+    mkdir -p "$backup/$(dirname "$f")"
+    cp -p "$dest/$f" "$backup/$f"
+  fi
 done
 sudo -v
 copy_db(){
@@ -49,17 +56,6 @@ if [ -f "$database" ]; then
 fi
 cp --parents "${files[@]}" "$dest/"
 sudo systemctl restart "$unit"
-python3 - <<'PY'
-import time,json,urllib.request
-for _ in range(15):
-    try:
-        data=json.load(urllib.request.urlopen('http://127.0.0.1:8000/api',timeout=2))
-        if data.get('protocol')==3:
-            print('AirQuality update verified on port 8000.')
-            break
-    except (OSError,ValueError,KeyError): pass
-    time.sleep(1)
-else: raise SystemExit('Could not verify the new dashboard.')
-PY
+python3 -m util.healthcheck
 trap - ERR
 sudo journalctl -u "$unit" -n 6 --no-pager

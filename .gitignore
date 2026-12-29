@@ -4,3 +4,4 @@ TunnelAirQuality/secrets.h
 .github/
 .demo.py
 .test_storage.py
+.venv

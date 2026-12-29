@@ -41,6 +41,10 @@ section:not(#cards), article, aside {
 aside { background: #102e41; color: white; padding: 16px 20px }
 aside b { text-transform: uppercase; letter-spacing: .11em; font-size: 12px; color: #bad1df }
 h1 { margin: 6px 0; font-size: clamp(24px, 2vw, 34px); line-height: 1.15 }
+h1[data-lamp="green"] { color: #75e2cf }
+h1[data-lamp="red"] { color: #ff9797 }
+h1[data-lamp="yellow"] { color: #ffcc76 }
+h1[data-lamp="off"] { color: #c3d4df }
 p { margin: 5px 0 0 }
 #pic { font-weight: 600 }
 #quality { color: #ffdb86 }

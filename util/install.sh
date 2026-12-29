@@ -1,7 +1,9 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-python3 demo.py
+ROOT_DIR=$(cd .. && pwd)
+cd "$ROOT_DIR"
+python3 -m util.demo
 if systemctl is-active --quiet tunnel-live.service; then
   echo 'Another live controller is running. Stop it before installing.'
   exit 1
@@ -9,10 +11,12 @@ fi
 if ! systemctl is-active --quiet airquality.service; then
   python3 - <<'PY'
 import socket
+from util.settings import SERVER
+port = SERVER["http_port"]
 with socket.socket() as s:
     s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-    try: s.bind(('127.0.0.1',8000))
-    except OSError: raise SystemExit('VM port 8000 is occupied. Check sudo ss -ltnp | grep :8000')
+    try: s.bind(('127.0.0.1', port))
+    except OSError: raise SystemExit(f'VM port {port} is occupied. Check sudo ss -ltnp | grep :{port}')
 PY
 fi
 sudo apt-get update
@@ -46,7 +50,7 @@ if [ -s .mqtt.env ]; then
     fi
   fi
 else
-  echo 'Stored readings only. Run bash install.sh again with the backend password for live data.'
+  echo 'Stored readings only. Run bash util/install.sh again with the backend password for live data.'
 fi
 if sudo test -f /etc/systemd/system/airquality.service; then
   sudo cp -p /etc/systemd/system/airquality.service "/etc/systemd/system/airquality.service.before-install-$(date +%s)"
@@ -70,18 +74,8 @@ UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable airquality
 sudo systemctl restart airquality
-python3 - <<'PY'
-import time,urllib.request,json,subprocess
-for _ in range(15):
-    try:
-        data=json.load(urllib.request.urlopen('http://127.0.0.1:8000/api',timeout=2))
-        if 'rows' in data and 'high' in data:
-            print('Dashboard ready on VM port 8000. Live records returned:',len(data['rows']))
-            break
-    except (OSError,ValueError): pass
-    time.sleep(1)
-else:
-    subprocess.run(['sudo','journalctl','-u','airquality','-n','20','--no-pager'])
-    raise SystemExit('Dashboard did not start.')
-PY
+if ! python3 -m util.healthcheck; then
+  sudo journalctl -u airquality -n 20 --no-pager
+  exit 1
+fi
 sudo journalctl -u airquality -n 6 --no-pager

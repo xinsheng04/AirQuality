@@ -1,246 +1,122 @@
-"""Receive the ESP32 readings, save the ventilation decision and update the dashboard.
+"""MQTT callbacks and HTTP endpoints for the tunnel monitor."""
 
-Each live reading goes through Controller.step() in control.py.
-"""
-
-
-import os, json, sqlite3, threading, time, re, logging, csv, io
-from storage import initialize, save_reading
+import csv
+import io
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
 import paho.mqtt.client as mqtt
-from control import Controller, MODERATE_LIMIT, SEVERE_LIMIT
 
-# MQTT topics used by the ESP32 and the server
-# Topic     | Sender | Contents
-# ----------|--------|--------------------------------------------
-# telemetry | ESP32  | Sensor readings and vehicle counts
-# command   | Server | LED and relay selected for this reading
-# state     | ESP32  | Acknowledgement of the LED and relay command
-base = "airquality/zone1/live/"  # Add the topic name after the last slash.
+import storage
+from control import Controller
+from util.settings import DASHBOARD, PUBLIC_SETTINGS, SENSORS, SERVER, TELEMETRY
 
-# The dashboard may request readings while the ESP32 is sending a new one.
-# Allow one thread at a time to use the shared database connection.
+base = TELEMETRY["topic_prefix"]
+PROTOCOL = TELEMETRY["protocol"]
+client = None
 lock = threading.Lock()
-
-# Both the MQTT client and the HTTP server use this SQLite database.
 db = sqlite3.connect("airquality_live.db", check_same_thread=False)
-
-initialize(db)
-
-# Keep the last minute of PM2.5 readings for the 30-second forecast.
+storage.initialize(db)
 engine = Controller()
-
-# Remember which ESP32 startup the readings belong to.
 session = None
 
-def connect(client, userdata, flags, reason_code, properties):
-    """Subscribe to the ESP32 readings and LED acknowledgements each time we connect.
 
-    - client is the MQTT client connected to Mosquitto on the VM.
-    - reason_code tells us whether Mosquitto accepted the connection.
-    - userdata, flags and properties are supplied by Paho and unused here.
-    """
+def connect(client, userdata, flags, reason_code, properties):
     if reason_code.is_failure:
         logging.error("MQTT %s", reason_code)
         return
-    # Subscribe again after a reconnect. The 0 requests QoS 0 for each topic.
     client.subscribe([(base + "telemetry", 0), (base + "state", 0)])
     print("Live MQTT connected", flush=True)
 
 
-def receive(client, userdata, message):
-    """Process one sensor reading or LED acknowledgement from the ESP32.
+def valid_telemetry(packet, now):
+    for key in ("in", "out", "epoch", "entry_blocked", "exit_blocked", "uncertain"):
+        if type(packet[key]) is not int or not 0 <= packet[key] < 2**32:
+            return False
+    if abs(now - packet["epoch"]) > TELEMETRY["clock_skew_seconds"]:
+        return False
+    for key, (low, high) in SENSORS.items():
+        value = packet[key]
+        if value is not None and (type(value) not in (float, int) or not low <= value <= high):
+            return False
+    return True
 
-    - client publishes the LED and relay command once the reading has been saved.
-    - userdata is optional user data supplied by Paho and is unused here.
-    - message.topic tells us whether the ESP32 sent a reading or a reply.
-    - message.payload contains the corresponding JSON packet.
-    """
+
+def receive(client, userdata, message):
     global session, engine
-    # Ignore retained messages from an earlier connection and packets over 768 bytes.
-    if message.retain or len(message.payload) > 768:
+    if message.retain or len(message.payload) > TELEMETRY["max_packet_bytes"]:
         return
     try:
-        # Decoded JSON from either the telemetry or acknowledgement topic.
         packet = json.loads(message.payload)
-        if not isinstance(packet, dict):
+        if not isinstance(packet, dict) or packet.get("matrix") != PROTOCOL:
             return
-        # Both the firmware and the server use version 3 of the message format.
-        if packet.get("matrix") != 3:
-            return
-        # The sequence number starts over when the ESP32 restarts.
-        # Use both boot and seq to identify the reading the LED and relay command belongs to.
-        # boot contains 16 hexadecimal characters. seq is a positive 32-bit integer.
         boot, seq = packet["boot"], packet["seq"]
-        if (
-            not re.fullmatch("[0-9a-f]{16}", boot)
-            or type(seq) != int
-            or not 0 < seq <= 4294967295
-        ):
+        if not re.fullmatch("[0-9a-f]{16}", boot) or type(seq) is not int or not 0 < seq < 2**32:
             return
-        # VM receipt time in Unix seconds for freshness checks and display.
         now = int(time.time())
         with lock, db:
             if message.topic == base + "state":
-                # The ESP32 has 12 seconds from when we received the reading to reply.
                 if isinstance(packet.get("led"), str) and type(packet.get("fan")) is bool:
-                    db.execute(
-                        """INSERT INTO AQ_Acknowledgement
-                           (ReadingID, LEDCode, FanOn, AcknowledgedAt)
-                           SELECT t.ReadingID, d.LEDCode, d.FanOn, ?
-                           FROM AQ_Telemetry t JOIN AQ_Session s USING(SessionID)
-                           JOIN AQ_Decision d USING(DecisionID)
-                           WHERE s.DeviceBoot=? AND t.SequenceNo=? AND t.ReceivedAt>=?
-                             AND d.LEDCode=? AND d.FanOn=?""",
-                        (now, boot, seq, now - 12, packet["led"], packet["fan"]),
-                    )
+                    storage.save_acknowledgement(db, boot, seq, now, packet, TELEMETRY["ack_seconds"])
                 return
-            if message.topic != base + "telemetry":
+            if message.topic != base + "telemetry" or not valid_telemetry(packet, now):
                 return
-            # Check the integer fields before calculating the vehicle count.
-            # - in and out are the cumulative counts from IR1 and IR2.
-            # - epoch is the time the ESP32 took the reading in Unix seconds.
-            # - entry_blocked and exit_blocked describe the two IR sensors.
-            # - uncertain indicates that the ESP32 cannot confirm the count.
-            for key in (
-                "in",
-                "out",
-                "epoch",
-                "entry_blocked",
-                "exit_blocked",
-                "uncertain",
-            ):
-                if type(packet[key]) != int or not 0 <= packet[key] < 2**32:
-                    return
-            # Allow up to 10 seconds difference between the ESP32 timestamp and VM time.
-            if abs(now - packet["epoch"]) > 10:
-                return
-            # A sensor can report null if it fails. Reject values outside the ranges below.
-            # Both the minimum and maximum are accepted.
-            for key, minimum, maximum in [
-                ("temperature", 0, 50),
-                ("humidity", 0, 100),
-                ("pm25", 0, 65535),
-            ]:
-                # The current measurement in °C, percent or µg/m³.
-                value = packet[key]
-                if value is not None and (
-                    type(value) not in (float, int) or not minimum <= value <= maximum
-                ):
-                    return
-            # Most recent sequence number for this boot. Ignore repeats and older arrivals.
-            last_sample = db.execute(
-                """SELECT SequenceNo FROM AQ_Telemetry JOIN AQ_Session USING(SessionID)
-                   WHERE DeviceBoot=? ORDER BY SequenceNo DESC LIMIT 1""", (boot,)
-            ).fetchone()
-            if last_sample and seq <= last_sample[0]:
+            if seq <= storage.last_sequence(db, boot):
                 return
             if boot != session:
-                # The ESP32 has restarted. Keep earlier readings in SQLite,
-                session = boot
-                # but start a new trend so the forecast only uses readings from this boot.
-                engine = Controller()
-            # Assume the one-way tunnel was empty when counting started.
-            # cars = IR1_count (entry) - IR2_count (exit)
+                session, engine = boot, Controller()
+
             cars = packet["in"] - packet["out"]
-            # More exits than entries would give a negative vehicle count.
-            # Exclude an unreliable count from relay decisions and still use PM2.5.
-            count_uncertain = bool(packet["uncertain"] or cars < 0)
-            # Use the time the ESP32 took the reading to calculate the PM2.5 trend.
-            # result includes the 30-second forecast, relay request and LED code.
-            result = engine.step(
-                packet["epoch"],
-                packet["pm25"],
-                cars,
-                count_uncertain,
-                packet["humidity"],
-            )
-            row = {**packet, **result, "cars": None if count_uncertain else cars}
-            save_reading(db, boot, seq, now, row)
-        # Command format: boot:seq:M3:led:fan. The ESP32 uses boot and seq to reply.
-        # Send the relay state as 0 or 1.
-        client.publish(base + "command", f"{boot}:{seq}:M3:{result['led']}:{int(result['fan'])}")
+            uncertain = bool(packet["uncertain"] or cars < 0)
+            result = engine.step(packet["epoch"], packet["pm25"], cars, uncertain, packet["humidity"])
+            row = {**packet, **result, "cars": None if uncertain else cars}
+            storage.save_reading(db, boot, seq, now, row)
+
+        command = f"{boot}:{seq}:M{PROTOCOL}:{result['led']}:{int(result['fan'])}"
+        client.publish(base + "command", command)
     except (ValueError, TypeError, KeyError, OverflowError):
         logging.warning("Malformed packet skipped")
 
 
 def records(limit):
-    """Read the latest measurements and their LED acknowledgements, newest first.
-
-    - limit is the maximum number of readings requested by the dashboard or CSV export.
-    """
     with lock:
-        cursor = db.cursor()
-        cursor.row_factory = sqlite3.Row
-        # Return only the latest confirmation, even if two arrived in the same second.
-        cursor.execute("""
-            SELECT EntryCount AS "in", ExitCount AS "out", PM25 AS pm25,
-                   Temperature AS temperature, Humidity AS humidity,
-                   EntryBlocked AS entry_blocked, ExitBlocked AS exit_blocked,
-                   AirQualityMode AS mode, d.LEDCode AS led,
-                   Reason AS reason, ActionRecommendation AS pic, QualityNote AS quality,
-                   d.FanOn AS fan, PMSlope AS slope, ForecastPM25 AS forecast,
-                   ReceivedAt AS ts, VehicleCount AS cars,
-                   a.LEDCode AS ack_led, a.FanOn AS ack_fan, a.AcknowledgedAt AS ack_at
-            FROM AQ_Telemetry t JOIN AQ_Decision d USING(DecisionID)
-            LEFT JOIN AQ_Acknowledgement a ON a.AcknowledgementID = (
-                SELECT MAX(AcknowledgementID) FROM AQ_Acknowledgement
-                WHERE ReadingID=t.ReadingID
-            )
-            ORDER BY t.ReadingID DESC LIMIT ?
-        """, (limit,))
-        rows = []
-        for record in cursor:
-            row = dict(record)
-            row["fan"] = bool(row["fan"])
-            led, fan, at = row.pop("ack_led"), row.pop("ack_fan"), row.pop("ack_at")
-            row["ack"] = None if at is None else dict(led=led, fan=bool(fan), at=at)
-            rows.append(row)
-        return rows
+        return storage.records(db, limit)
 
 
 class Handler(BaseHTTPRequestHandler):
     """Handle requests from the dashboard while MQTT runs in the background."""
 
     def do_GET(self):
-        """Choose what to send to the browser based on the requested path.
-
-        Path        | Response
-        ------------|----------------------------------------------------
-        /           | Dashboard page
-        /api        | Latest 120 readings and the two PM2.5 thresholds
-        /recent.csv | Up to 17,280 readings in chronological order
-        """
         path = self.path.split("?")[0]
-        # data holds the response in bytes. content_type tells the browser how to read it.
         if path == "/api":
-            # At five seconds per reading, 120 readings cover about ten minutes.
-            # limit and high are the moderate and severe PM2.5 thresholds in control.py.
             data = json.dumps(
-                dict(protocol=3, broker=bool(os.environ.get("MQTT_PASSWORD")) and client.is_connected(),
-                     now=int(time.time()), rows=records(120), limit=MODERATE_LIMIT, high=SEVERE_LIMIT)
+                dict(protocol=PROTOCOL, broker=client is not None and client.is_connected(),
+                     now=int(time.time()), rows=records(DASHBOARD["history_rows"]))
             ).encode()
             content_type = "application/json"
+        elif path == "/constants.json":
+            data = json.dumps(PUBLIC_SETTINGS).encode()
+            content_type = "application/json"
         elif path == "/recent.csv":
-            # At a five-second interval, 17,280 rows cover one day.
-            rows = records(17280)
-            # Build the CSV in memory without creating a temporary file.
+            rows = records(DASHBOARD["export_rows"])
             csv_buffer = io.StringIO()
             if rows:
-                # Keep the first sample's column order and include fields from earlier firmware.
                 fields = list(dict.fromkeys(key for row in rows for key in row))
                 writer = csv.DictWriter(csv_buffer, fieldnames=fields)
                 writer.writeheader()
-                # Export one recorded row at a time, oldest first.
                 for row in reversed(rows):
-                    # Keep the LED code and acknowledgement time together in one CSV field.
                     row["ack"] = json.dumps(row["ack"])
                     writer.writerow(row)
             data = csv_buffer.getvalue().encode()
             content_type = "text/csv"
         elif path in ("/", "/style.css", "/script.js"):
-            # Only these files are public. Never expose credentials or the database.
             filename, content_type = {
                 "/": ("index.html", "text/html; charset=utf-8"),
                 "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -249,8 +125,6 @@ class Handler(BaseHTTPRequestHandler):
             data = (Path(__file__).parent / "index" / filename).read_bytes()
         else:
             return self.send_error(404)
-        # Send the number of bytes in this response and ask the browser to fetch
-        # fresh data the next time it requests the same path.
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
@@ -259,26 +133,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def log_message(self, *args):
-        """Skip the default HTTP log entry each time the dashboard polls the server.
-
-        - args contains the message format and values supplied by the HTTP server.
-        """
+        pass
 
 
 if __name__ == "__main__":
-    # Without MQTT_PASSWORD the dashboard can still show saved readings. No new readings or LED and relay commands pass through this server.
     if os.environ.get("MQTT_PASSWORD"):
-        # The Python MQTT client runs on the VM alongside Mosquitto.
         client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2, client_id="preventive-cloud"
         )
-        # Use the backend account for the VM. The ESP32 has its own MQTT account.
         client.username_pw_set("backend", os.environ["MQTT_PASSWORD"])
         client.on_connect = connect
         client.on_message = receive
-        # Connect to the local broker with a 30-second keepalive. Run the MQTT
-        # loop in a separate thread so the dashboard can serve requests at the same time.
-        client.connect_async("127.0.0.1", 1883, 30)
+        client.connect_async("127.0.0.1", SERVER["mqtt_port"], SERVER["keepalive_seconds"])
         client.loop_start()
-    # Cloud Shell forwards port 8080 to port 8000 on the VM through SSH.
-    ThreadingHTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", SERVER["http_port"]), Handler).serve_forever()
