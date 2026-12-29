@@ -129,7 +129,7 @@ char bootId[20], packet[384],
 uint32_t seq = 0, sentAt = 0;  // Latest sample number and publication attempt time.
 bool pending = false;          // Awaiting a reply to the latest published sample.
 
-constexpr gpio_num_t RELAY_PIN = GPIO_NUM_21;  // A14 connects to IN1.
+constexpr int FAN_PIN = 21;  // A14 connects to L298N ENA.
 std::atomic<uint32_t> applied{0};  // Hardware task confirms the GPIO write.
 uint32_t awaitingWrite = 0;  // Match the acknowledgement to the last command.
 
@@ -203,12 +203,26 @@ void hardware(void*) {
       word = 0;
     }
 
-    // The relay stays steady even when the green LED blinks.
-    if (gpio_set_level(RELAY_PIN, (word & 8U) ? 1 : 0) != ESP_OK) {
-      gpio_set_level(RELAY_PIN, 0);
-      output.store(0);
-      word = 0;
+    // Adjust fan speed according to the ventilation state.
+    int fanSpeed = 0;
+
+    if (word & 8U) {
+      switch (word & 3U) {
+        case 1:  // Red
+          fanSpeed = 255;
+          break;
+
+        case 2:  // Yellow
+          fanSpeed = 191;
+          break;
+
+        case 3:  // Blinking green
+          fanSpeed = 128;
+          break;
+      }
     }
+
+    analogWrite(FAN_PIN, fanSpeed);
 
     // Flash the selected LED at 1 Hz when bit 2 is set.
     // lit gates the blink phase. The lamp index i maps to red, yellow and green.
@@ -258,16 +272,9 @@ void receive(char* topic, byte* buf, unsigned len) {
 void setup() {
   Serial.begin(115200);
 
-  // Start OFF before initializing the network. Hardware must also hold IN high during reset.
-  if (gpio_set_level(RELAY_PIN, 0) != ESP_OK ||
-      gpio_set_direction(RELAY_PIN, GPIO_MODE_OUTPUT) != ESP_OK) {
-    Serial.println("Relay initialization failed");
-    while (true) delay(1000);
-  }
-  for (int pin : lamps) {
-    pinMode(pin, OUTPUT);
-    digitalWrite(pin, LOW);
-  }
+  // Keep the fan off during initialization.
+  pinMode(FAN_PIN, OUTPUT);
+  analogWrite(FAN_PIN, 0);
 
   // Start the DHT11 and receive Plantower frames at 9600 baud on GPIO35.
   // Leave UART TX on GPIO17 unconnected.

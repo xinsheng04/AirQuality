@@ -1,5 +1,5 @@
-// Look up the dashboard element with the requested HTML id.
-const el = id => document.getElementById(id);
+dashboard// Look up the dashboard element with the requested HTML id.
+const dashboard = id => document.getElementById(id);
 // Translate the firmware LED codes for display.
 const label = {
   G: 'Green',
@@ -9,65 +9,87 @@ const label = {
   y: 'Yellow blinking',
   X: 'Off'
 };
-// Preserve zero readings. Only missing values get a dash.
-const fmt = value => value ?? '—';
+// NULL is returned for missing values.
+const existingOrNull = (value) => { 
+  return value ?? 'NULL'; 
+};
+
 // Normalize separators in current and historical controller messages.
-const displayText = value => value?.replace(/\s*\u00b7\s*/g, ' — ');
+const displayText = (value) => { 
+  return value?.replace(/\s*\u00b7\s*/g, ' NULL '); 
+};
+
 // Convert the VM's Unix seconds into the viewer's local time.
-const clock = sample => new Date(sample.ts * 1000).toLocaleTimeString();
-// A missing response does not mean the relay is off.
-const relay = value => value == null ? '—' : value ? 'ON' : 'OFF';
-// Never leave old output states visible when the controller is unavailable.
-function clearTelemetry(message) {
-  el('status').classList.remove('live');
-  el('mode').style.color = '';
-  el('mode').textContent = message;
-  el('reason').textContent = 'Current outputs unknown.';
-  el('quality').textContent = '';
-  el('pic').textContent = '';
-  for (const id of ['cards', 'plot', 'log']) el(id).replaceChildren();
-  el('legend').textContent = 'Waiting for measurements';
+const unixToLocaleTime = (sample) => {
+  return new Date(sample.ts * 1000).toLocaleTimeString(); 
+};
+
+// Determine the fan PWM duty percentage from the sample. Return null if the fan is off.
+// showDuty determines whether to return the duty percentage or just a simple ON/OFF state.
+function fanState(sample, showDuty = false) {
+  if (sample?.fan == null) return 'NULL';
+  if (!showDuty) return sample.fan ? 'ON' : 'OFF';
+  if (!sample.fan) return '0%';
+
+  switch (sample.led) {
+    case 'g': return '50%';
+    case 'Y': return '75%';
+    case 'R': return '100%';
+    default: return 'NULL';
+  }
 }
+
+// Update the historical records table header.
+const fanHeader = document.querySelector('table th:nth-child(7)');
+if (fanHeader) fanHeader.textContent = 'Fan Acknowledgement';
+
+// Clear all telemetry fields.
+function clearTelemetry(message) {
+  dashboard('status').classList.remove('live');
+  dashboard('mode').style.color = '';
+  dashboard('mode').textContent = message;
+  dashboard('reason').textContent = 'Current outputs unknown.';
+  dashboard('quality').textContent = '';
+  dashboard('pic').textContent = '';
+  for (const id of ['cards', 'plot', 'log']) dashboard(id).replaceChildren();
+  dashboard('legend').textContent = 'Waiting for measurements';
+}
+
 // Poll after the previous request finishes so slow responses cannot overlap.
 async function update() {
   try {
-    // now is VM time in seconds. rows lists the newest decisions first.
-    // limit and high mark the two PM thresholds on the graph.
-    // reading is the latest row. live becomes false after 15 seconds without a sample.
     let {
-      broker, now,
-      rows,
-      limit,
-      high
+      broker, now, rows, limit, high
     } = await (await fetch('./api', {
       signal: AbortSignal.timeout(4500)
     })).json(), reading = rows[0], live = broker && reading && reading.fan != null && now - reading.ts < 15;
-    el('status').textContent = !broker ? 'MQTT disconnected' : live ? 'Live' : reading ? 'Stale' : 'Waiting for data';
-    el('status').classList.toggle('live', Boolean(live));
+    dashboard('status').textContent = !broker ? 'MQTT disconnected' : live ? 'Live' : reading ? 'Stale' : 'Waiting for data';
+    dashboard('status').classList.toggle('live', Boolean(live));
     if (!reading) return clearTelemetry('No telemetry available');
-    el('mode').textContent = live ? displayText(reading.mode) : 'Telemetry offline';
-    el('reason').textContent = clock(reading) + ' — ' + (live ? displayText(reading.reason) : 'Last sample shown below. Current outputs unknown.');
-    el('mode').style.color = live ? ({
+    dashboard('mode').textContent = live ? displayText(reading.mode) : 'Telemetry offline';
+    dashboard('reason').textContent = unixToLocaleTime(reading) + ' — ' + (live ? displayText(reading.reason) : 'Last sample shown below. Current outputs unknown.');
+    dashboard('mode').style.color = live ? ({
       G: '#75e2cf', g: '#75e2cf', R: '#ff9797'
     }[reading.led] || '#ffcc76') : '#c3d4df';
-    el('quality').textContent = live ? displayText(reading.quality) : '';
-    el('pic').textContent = live ? 'PIC: ' + displayText(reading.pic) : '';
+    dashboard('quality').textContent = live ? displayText(reading.quality) : '';
+    dashboard('pic').textContent = live ? 'PIC: ' + displayText(reading.pic) : '';
     // Each card pairs a title k with a value v. Gate flags map to Busy or Clear.
-    el('cards').innerHTML = [
+    dashboard('cards').innerHTML = [
       ['Current PM2.5 (µg/m³)', reading.pm25],
       ['Predicted PM2.5 (30s) [µg/m³]', reading.forecast],
       ['Pollution Trend (µg/m³/min)', reading.slope],
       ['Tunnel Occupancy', reading.cars ?? 'Uncertain'],
-      ['Total Entries / Exits', fmt(reading.in) + ' / ' + fmt(reading.out)],
-      ['Entrance / Exit Sensors', [reading.entry_blocked, reading.exit_blocked].map(v => v == null ? '—' : v ? 'Busy' : 'Clear').join(' / ')],
+      ['Total Entries / Exits', existingOrNull(reading.in) + ' / ' + existingOrNull(reading.out)],
+      ['Entrance / Exit Sensors', [reading.entry_blocked, reading.exit_blocked].map(v => v == null ? 'NULL' : v ? 'Busy' : 'Clear').join(' / ')],
       ['Temperature (°C)', reading.temperature],
       ['Relative Humidity (%)', reading.humidity],
-      ['Fan Command', live ? relay(reading.fan) : null],
-      ['Fan Relay Status', live ? (reading.ack ? relay(reading.ack.fan) : 'Pending') : null],
+      ['Fan Command', live ? fanState(reading) : null],
+      ['Fan PWM Target', live ? fanState(reading, true) : null],
+      ['Fan Acknowledgement', live ? (reading.ack ? fanState(reading.ack) : 'Pending') : null],
       ['Warning Light Status', live ? label[reading.ack?.led] : null]
-    ].map(([k, v]) => '<article>' + k + '<strong>' + fmt(v) + '</strong></article>').join('');
+    ].map(([k, v]) => '<article>' + k + '<strong>' + existingOrNull(v) + '</strong></article>').join('');
     // Each decision a becomes a table row. Format missing cells x as a dash.
-    el('log').innerHTML = rows.slice(0, 12).map(a => '<tr>' + [clock(a), a.pm25, a.forecast, a.cars, displayText(a.mode), relay(a.fan), relay(a.ack?.fan)].map(x => '<td>' + fmt(x) + '</td>').join('') + '</tr>').join('');
+    dashboard('log').innerHTML = rows.slice(0, 12).map(a => '<tr>' + [clock(a), a.pm25, a.forecast, a.cars, displayText(a.mode), fanState(a.fan), fanState(a.ack?.fan)].map(x => '<td>' + fmt(x) + '</td>').join('') + '</tr>').join('');
     // top is the chart ceiling. y converts concentration v into a vertical pixel.
     // prev stores the last valid point so a missing sample breaks the line.
     let top = Math.max(high * 1.15, ...rows.map(a => a.pm25)),
@@ -88,10 +110,10 @@ async function update() {
         }
       } else prev = null
     });
-    el('plot').innerHTML = svg;
-    el('legend').textContent = 'Oldest first — ' + rows.length + ' samples — limit ' + limit + ' — upper boundary ' + high;
+    dashboard('plot').innerHTML = svg;
+    dashboard('legend').textContent = 'Oldest first — ' + rows.length + ' samples — limit ' + limit + ' — upper boundary ' + high;
   } catch {
-    el('status').textContent = 'Disconnected';
+    dashboard('status').textContent = 'Disconnected';
     clearTelemetry('Dashboard offline');
   } finally {
     setTimeout(update, 2500)
