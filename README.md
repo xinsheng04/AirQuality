@@ -56,13 +56,16 @@ A new boot, missing PM, clock reversal or excessive gap resets the trend.
 With the supplied settings, five vehicles start the fan even at low PM. At four
 vehicles the fan keeps its previous state. To stop, PM must stay at or below
 40 µg/m³ and occupancy at or below three for 20 continuous seconds, with no
-new start condition. An unreliable count neither starts nor holds the fan.
+new start condition. A blocked gate is still reported for diagnostics, but it
+does not make an otherwise valid vehicle count uncertain. Only an impossible
+negative occupancy (more exits than entries) is excluded from control decisions.
 
 ### Hardware and troubleshooting
 
 Start with the tunnel empty and both IR gates clear. Occupancy is entries minus
-exits. A blocked gate at boot, a prolonged obstruction or more exits than
-entries makes the count unreliable. Clear the tunnel and press EN to reset.
+exits. Gate blockage is reported as a sensor status; only more exits than
+entries makes the occupancy unavailable to the controller. Clear the tunnel
+and press EN to reset.
 
 | Device | Breadboard connection (GPIO numbers in `device.pins`) |
 |---|---|
@@ -200,7 +203,7 @@ The pair `(SessionID, SequenceNo)` is unique because the device restarts its seq
 | ReceivedAt | INTEGER | Time the server received the reading. |
 | EntryCount | INTEGER | Cumulative vehicle entries detected by IR1 since startup. |
 | ExitCount | INTEGER | Cumulative vehicle exits detected by IR2 since startup. |
-| VehicleCount | INTEGER | Estimated vehicles inside: entry count minus exit count. **Nullable** if the count is unreliable or negative. |
+| VehicleCount | INTEGER | Estimated vehicles inside: entry count minus exit count. **Nullable** only when exits exceed entries. |
 | EntryBlocked | INTEGER | Entry sensor at sampling time: 0 = clear, 1 = blocked. |
 | ExitBlocked | INTEGER | Exit sensor at sampling time: 0 = clear, 1 = blocked. |
 | PM25 | REAL | Measured PM2.5 concentration (µg/m³). **Nullable** if unavailable. |

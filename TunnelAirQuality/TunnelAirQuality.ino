@@ -108,14 +108,11 @@ void runHardwareTask(void*) {
   // Read sensors and apply the latest command on the hardware task.
   uint32_t dhtAt = 0;
   float h = NAN, t = NAN;
-  bool suspect = entry.blocked || leaveGate.blocked;
   for (;;) {
     while (Serial2.available() > 0) processPmSensorByte(Serial2.read());
     uint32_t now = millis();
     entry.pollGateInput(now);
     leaveGate.pollGateInput(now);
-
-    if (leaveGate.count > entry.count || entry.warned || leaveGate.warned) suspect = true;
 
     if (now - dhtAt >= CLIMATE_INTERVAL_MS) {
       dhtAt = now;
@@ -132,7 +129,7 @@ void runHardwareTask(void*) {
                     leaveGate.count,
                     entry.blocked,
                     leaveGate.blocked,
-                    suspect,
+                    leaveGate.count > entry.count,
                     particleReading,
                     t,
                     h};

@@ -77,7 +77,9 @@ def receive(client, userdata, message):
                 session, engine = boot, Controller()
 
             cars = packet["in"] - packet["out"]
-            uncertain = bool(packet["uncertain"] or cars < 0)
+            # Gate blockage is reported separately and does not invalidate a valid
+            # cumulative count. Only an impossible negative occupancy is excluded.
+            uncertain = cars < 0
             result = engine.process_air_quality_reading(
                 packet["epoch"], packet["pm25"], cars, uncertain, packet["humidity"]
             )

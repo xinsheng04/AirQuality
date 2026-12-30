@@ -71,7 +71,8 @@ class StorageTests(unittest.TestCase):
 
         send("telemetry", 100)
         send("telemetry", 100)
-        send("telemetry", 101, seq=2)
+        # A blocked gate must remain visible without excluding a valid count.
+        send("telemetry", 101, seq=2, entry_blocked=1, exit_blocked=1, uncertain=1)
         send("state", 100, led=OUTPUTS["severe"]["code"], fan=False)
         for now in (100, deadline, deadline + 1):
             send("state", now, led=normal, fan=False)
@@ -82,6 +83,9 @@ class StorageTests(unittest.TestCase):
         for table, count in (("Session", 1), ("Decision", 1), ("Telemetry", 2),
                              ("Acknowledgement", 2)):
             self.assertEqual(self.db.execute(f"SELECT COUNT(*) FROM AQ_{table}").fetchone()[0], count)
+        self.assertEqual(self.db.execute(
+            "SELECT VehicleCount FROM AQ_Telemetry ORDER BY ReadingID DESC LIMIT 1"
+        ).fetchone()[0], 0)
         newest, older = server.records(2)
         self.assertIsNone(newest["ack"])
         self.assertIs(older["fan"], False)

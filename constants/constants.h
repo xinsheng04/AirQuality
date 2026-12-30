@@ -3,7 +3,7 @@
 
 #define BASE "airquality/zone1/live/"
 constexpr unsigned PROTOCOL = 3;
-constexpr unsigned INTERVAL_MS = 5000;
+constexpr unsigned INTERVAL_MS = 3000;
 constexpr unsigned STALE_MS = 15000;
 constexpr unsigned COMMAND_MS = 9000;
 constexpr unsigned DEBOUNCE_MS = 40;

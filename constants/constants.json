@@ -27,7 +27,7 @@
   "telemetry": {
     "protocol": 3,
     "topic_prefix": "airquality/zone1/live/",
-    "interval_seconds": 5,
+    "interval_seconds": 3,
     "stale_seconds": 15,
     "command_seconds": 9,
     "ack_seconds": 12,
@@ -40,9 +40,9 @@
     "pm25": [0, 65535]
   },
   "dashboard": {
-    "history_rows": 120,
-    "log_rows": 12,
-    "export_rows": 17280,
+    "history_rows": 200,
+    "log_rows": 20,
+    "export_rows": 28800,
     "poll_ms": 2500,
     "timeout_ms": 4500
   },
