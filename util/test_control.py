@@ -11,42 +11,47 @@ from util.settings import CLEAR_SECONDS, CONFIG, OUTPUTS, PM25, PUBLIC_SETTINGS,
 
 class ControlTests(unittest.TestCase):
     def test_demo(self):
+        # Run the controller's offline behavior checks.
         demo.check_bands()
         demo.check_forecast()
         demo.check_relay()
 
     def test_recovery_interrupted(self):
+        # Confirm unsafe conditions interrupt recovery.
         start, release = TRAFFIC["start_cars"], TRAFFIC["release_cars"]
         pm = PM25["release"]
         for high_pm, cars in ((pm, release + 1), ((pm + PM25["moderate"]) / 2, release)):
             with self.subTest(pm=high_pm, cars=cars):
                 controller = Controller()
-                controller.step(0, pm, start)
-                controller.step(1, pm, release)
-                decision = controller.step(2, high_pm, cars)
+                controller.process_air_quality_reading(0, pm, start)
+                controller.process_air_quality_reading(1, pm, release)
+                decision = controller.process_air_quality_reading(2, high_pm, cars)
                 self.assertTrue(decision["fan"])
                 self.assertIn(f"≤ {pm}", decision["reason"])
                 for t in range(3, 3 + CLEAR_SECONDS):
-                    self.assertEqual(controller.step(t, pm, release)["mode"], "Recovery")
-                self.assertFalse(controller.step(3 + CLEAR_SECONDS, pm, release)["fan"])
+                    self.assertEqual(controller.process_air_quality_reading(t, pm, release)["mode"], "Recovery")
+                self.assertFalse(controller.process_air_quality_reading(3 + CLEAR_SECONDS, pm, release)["fan"])
 
     def test_gap_restarts_recovery_and_untrusted_count_is_ignored(self):
+        # Confirm gaps restart recovery and uncertain occupancy is ignored.
         controller = Controller()
         start = TRAFFIC["start_cars"]
-        controller.step(0, 0, start)
-        controller.step(1, 0, 0)
+        controller.process_air_quality_reading(0, 0, start)
+        controller.process_air_quality_reading(1, 0, 0)
         after_gap = 2 + max(CLEAR_SECONDS, TREND["max_gap_seconds"])
         for t in range(after_gap, after_gap + CLEAR_SECONDS):
-            self.assertTrue(controller.step(t, 0, start, uncertain=True)["fan"])
-        self.assertFalse(controller.step(after_gap + CLEAR_SECONDS, 0, start, uncertain=True)["fan"])
+            self.assertTrue(controller.process_air_quality_reading(t, 0, start, uncertain=True)["fan"])
+        self.assertFalse(controller.process_air_quality_reading(after_gap + CLEAR_SECONDS, 0, start, uncertain=True)["fan"])
 
     def test_firmware_and_dashboard_outputs(self):
+        # Keep generated firmware and public dashboard settings synchronized.
         self.assertEqual(HEADER.read_text(encoding="utf-8"), render(),
                          "Regenerate the header with python util/generate_firmware.py")
         for output in OUTPUTS.values():
             self.assertEqual(PUBLIC_SETTINGS["outputs"][output["code"]], output)
 
     def test_invalid_settings(self):
+        # Ensure invalid configuration values are rejected.
         for section, key, value in [
             ("pm25", "moderate", True),
             ("pm25", "release", PM25["moderate"]),

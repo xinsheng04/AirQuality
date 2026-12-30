@@ -6,11 +6,14 @@ from pathlib import Path
 
 
 def validate(config):
+    # Validate thresholds, timing, pins, and output definitions.
     def require(condition, message):
+        # Raise a configuration error when a requirement is not met.
         if not condition:
             raise ValueError(f"constants.json: {message}")
 
     def number(value):
+        # Accept only JSON numbers, excluding booleans.
         return type(value) in (int, float)
 
     for key in ("temperature", "humidity", "pm25"):
@@ -64,6 +67,7 @@ def validate(config):
 CONFIG = json.loads(
     (Path(__file__).parents[1] / "constants" / "constants.json").read_text(encoding="utf-8")
 )
+# Validate once before exposing shared settings to the application.
 validate(CONFIG)
 
 PM25 = CONFIG["pm25"]

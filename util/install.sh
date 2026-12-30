@@ -3,11 +3,14 @@ set -eu
 cd "$(dirname "$0")"
 ROOT_DIR=$(cd .. && pwd)
 cd "$ROOT_DIR"
+# Run offline checks before changing the service installation.
 python3 -m util.demo
+# Refuse installation while the older live controller is active.
 if systemctl is-active --quiet tunnel-live.service; then
   echo 'Another live controller is running. Stop it before installing.'
   exit 1
 fi
+# Ensure the HTTP port is available when no service is running.
 if ! systemctl is-active --quiet airquality.service; then
   python3 - <<'PY'
 import socket
@@ -19,6 +22,7 @@ with socket.socket() as s:
     except OSError: raise SystemExit(f'VM port {port} is occupied. Check sudo ss -ltnp | grep :{port}')
 PY
 fi
+# Install the runtime and Python dependency.
 sudo apt-get update
 sudo apt-get install -y python3-venv
 python3 -m venv .venv
@@ -35,6 +39,7 @@ if p:
 elif not os.path.isfile('.mqtt.env'):
     open('.mqtt.env','x').close()
 PY
+# Add the broker ACL only when its configured path is known.
 if [ -s .mqtt.env ]; then
   acl=/etc/mosquitto/acl
   if ! sudo test -f "$acl" || ! sudo grep -Eq '^[[:space:]]*acl_file[[:space:]]+/etc/mosquitto/acl[[:space:]]*$' /etc/mosquitto/mosquitto.conf /etc/mosquitto/conf.d/*.conf; then
@@ -52,6 +57,7 @@ if [ -s .mqtt.env ]; then
 else
   echo 'Stored readings only. Run bash util/install.sh again with the backend password for live data.'
 fi
+# Install and restart the systemd service, then verify its health.
 if sudo test -f /etc/systemd/system/airquality.service; then
   sudo cp -p /etc/systemd/system/airquality.service "/etc/systemd/system/airquality.service.before-install-$(date +%s)"
 fi

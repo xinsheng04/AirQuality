@@ -5,6 +5,7 @@ import sqlite3
 
 
 def save_reading(db, boot, seq, now, row, reading_id=None):
+    # Store the session, decision, and telemetry row in one transaction.
     db.execute(
         """INSERT INTO AQ_Session(DeviceBoot, FirstReceivedAt) VALUES (?, ?)
            ON CONFLICT(DeviceBoot) DO NOTHING""", (boot, now)
@@ -38,6 +39,7 @@ def save_reading(db, boot, seq, now, row, reading_id=None):
 
 def initialize(db):
     """Upgrade either six-column schema atomically, preserving IDs and decisions."""
+    # Create the current schema and migrate the legacy table when present.
     db.execute("PRAGMA foreign_keys = ON")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -112,6 +114,7 @@ def initialize(db):
 
 
 def last_sequence(db, boot):
+    # Return the newest sequence already stored for a device boot.
     row = db.execute(
         """SELECT MAX(SequenceNo) FROM AQ_Telemetry JOIN AQ_Session USING(SessionID)
            WHERE DeviceBoot=?""", (boot,)
@@ -121,6 +124,7 @@ def last_sequence(db, boot):
 
 def save_acknowledgement(db, boot, seq, now, packet, ack_seconds):
     """Only accept a timely reply matching the stored command."""
+    # Insert an acknowledgement only when it matches a recent command.
     db.execute(
         """INSERT INTO AQ_Acknowledgement
            (ReadingID, LEDCode, FanOn, AcknowledgedAt)
@@ -135,6 +139,7 @@ def save_acknowledgement(db, boot, seq, now, packet, ack_seconds):
 
 def records(db, limit):
     """Newest readings first, with only the latest matching reply per reading."""
+    # Join readings with their decisions and newest acknowledgement.
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
 

@@ -20,13 +20,15 @@ struct Gate {
 
   Gate(int gpio, const char* label) : pin(gpio), name(label) {}
 
-  void begin() {
+  // Configure the gate input and establish its initial state.
+  void initializeGateInput() {
     pinMode(pin, INPUT);
     candidate = blocked = digitalRead(pin) == LOW;
     changed = since = millis();
   }
 
-  void poll(uint32_t now) {
+  // Debounce the gate and count confirmed obstructions.
+  void pollGateInput(uint32_t now) {
     bool detected = digitalRead(pin) == LOW;
 
     if (detected != candidate) {
@@ -57,7 +59,7 @@ bool validPM = false;
 uint16_t pmValue = 0;
 
 // Resynchronize by one byte after a bad Plantower frame.
-void ingestPM(uint8_t value) {
+void processPmSensorByte(uint8_t value) {
   static uint8_t buf[32];
   static unsigned n = 0;
   buf[n++] = value;
@@ -101,15 +103,17 @@ struct Reading {
   float temp, rh;
 } latest = {0, 0, false, false, false, -1, NAN, NAN};
 
-void hardware(void*) {
+// Pipeline: sensor inputs -> hardware task -> MQTT telemetry; MQTT commands -> outputs.
+void runHardwareTask(void*) {
+  // Read sensors and apply the latest command on the hardware task.
   uint32_t dhtAt = 0;
   float h = NAN, t = NAN;
   bool suspect = entry.blocked || leaveGate.blocked;
   for (;;) {
-    while (Serial2.available() > 0) ingestPM(Serial2.read());
+    while (Serial2.available() > 0) processPmSensorByte(Serial2.read());
     uint32_t now = millis();
-    entry.poll(now);
-    leaveGate.poll(now);
+    entry.pollGateInput(now);
+    leaveGate.pollGateInput(now);
 
     if (leaveGate.count > entry.count || entry.warned || leaveGate.warned) suspect = true;
 
@@ -157,7 +161,8 @@ void hardware(void*) {
   }
 }
 
-void receive(char* topic, byte* buf, unsigned len) {
+void handleMqttCommand(char* topic, byte* buf, unsigned len) {
+  // Validate and stage a command received from the MQTT broker.
   if (strcmp(topic, BASE "command") || !pending || millis() - sentAt > COMMAND_MS) return;
   char prefix[50];
   int n = snprintf(prefix, sizeof(prefix), "%s:%lu:M%u:", bootId, (unsigned long)seq, PROTOCOL);
@@ -179,6 +184,7 @@ void receive(char* topic, byte* buf, unsigned len) {
 }
 
 void setup() {
+  // Initialize pins, sensors, network clients, and the hardware task.
   Serial.begin(115200);
 
   for (int pin : lamps) {
@@ -189,11 +195,12 @@ void setup() {
   analogWrite(FAN_PIN, 0);
 
   climate.begin();
+  // Plantower PM2.5 sensor uses 9600 baud, 8 data bits, no parity, 1 stop bit.
   Serial2.begin(9600, SERIAL_8N1, PM_RX_PIN, PM_TX_PIN);
-  entry.begin();
-  leaveGate.begin();
+  entry.initializeGateInput();
+  leaveGate.initializeGateInput();
 
-  if (xTaskCreate(hardware, "hardware", 4096, nullptr, 2, nullptr) != pdPASS) {
+  if (xTaskCreate(runHardwareTask, "hardware", 4096, nullptr, 2, nullptr) != pdPASS) {
     Serial.println("Hardware task failed");
     while (true) delay(1000);
   }
@@ -208,7 +215,7 @@ void setup() {
   tls.setCACert(CA_CERT);
   mqtt.setBufferSize(512);
   mqtt.setServer(BROKER, MQTT_PORT);
-  mqtt.setCallback(receive);
+  mqtt.setCallback(handleMqttCommand);
   mqtt.setKeepAlive(KEEPALIVE_SECONDS);
 
   configTime(0, 0, "time.google.com", "pool.ntp.org");
@@ -216,6 +223,7 @@ void setup() {
 }
 
 void loop() {
+  // Maintain the MQTT connection and publish periodic telemetry.
   delay(10);
   static uint32_t retry = 0;
 

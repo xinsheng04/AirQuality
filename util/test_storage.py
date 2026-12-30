@@ -11,14 +11,17 @@ from util.settings import OUTPUTS, TELEMETRY
 
 class StorageTests(unittest.TestCase):
     def setUp(self):
+        # Use an isolated in-memory database for each test.
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
 
     def legacy(self, name):
+        # Create the legacy six-column table used by migration tests.
         self.db.execute(f"""CREATE TABLE {name}(id INTEGER PRIMARY KEY, boot TEXT,
                          seq INTEGER, ts INTEGER, body TEXT, ack TEXT, UNIQUE(boot,seq))""")
 
     def test_upgrade(self):
+        # Verify legacy rows migrate with IDs and acknowledgements intact.
         self.legacy("pm_log")
         row = dict(out=1, cars=None, entry_blocked=0, exit_blocked=1, pm25=None,
                    temperature=23, humidity=None, forecast=None, slope=None,
@@ -37,6 +40,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_rollback(self):
+        # Verify an invalid migration leaves the original table unchanged.
         self.legacy("AQ_Telemetry")
         with self.db:
             self.db.execute("INSERT INTO AQ_Telemetry VALUES(1,'boot',1,10,'bad',NULL)")
@@ -45,6 +49,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT body FROM AQ_Telemetry").fetchone(), ("bad",))
 
     def test_live(self):
+        # Verify MQTT callbacks persist readings and acknowledge commands.
         with patch("sqlite3.connect", return_value=self.db), patch.dict(
             "sys.modules", {"paho": Mock(), "paho.mqtt": Mock(), "paho.mqtt.client": Mock()}
         ):

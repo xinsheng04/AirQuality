@@ -8,11 +8,13 @@ from util.settings import PUBLIC_SETTINGS, SERVER, TELEMETRY
 
 
 def fetch(path):
+    # Fetch and decode one dashboard endpoint.
     with urlopen(f"http://127.0.0.1:{SERVER['http_port']}/{path}", timeout=2) as response:
         return json.load(response)
 
 
 def check():
+    # Poll until the service exposes matching API and settings responses.
     for _ in range(15):
         try:
             data = fetch("api")

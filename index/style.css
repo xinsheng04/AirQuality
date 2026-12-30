@@ -1,4 +1,5 @@
 * { box-sizing: border-box }
+/* Set the base dashboard typography and spacing variables. */
 body {
   margin: 0;
   background: #eef3f6;
@@ -8,6 +9,7 @@ body {
   --gap: clamp(10px, 1vw, 18px);
   --edge: 2vw;
 }
+/* Arrange the dashboard header and status controls. */
 header {
   display: flex;
   align-items: center;
@@ -28,6 +30,7 @@ header b { font-size: 19px; border-right: 1px solid #cedce2; padding-right: 16px
 }
 #status.live { background: #d8f5ec; color: #006352 }
 a { color: #08695f; font-weight: 600; text-underline-offset: 3px }
+/* Build the responsive dashboard layout and card grid. */
 main, .overview, #cards { display: grid; gap: var(--gap) }
 main { margin: var(--gap) var(--edge); grid-template-columns: minmax(0, 1fr) }
 .overview { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) }
@@ -49,6 +52,7 @@ p { margin: 5px 0 0 }
 #pic { font-weight: 600 }
 #quality { color: #ffdb86 }
 h2 { margin: 0; font-size: 16px }
+/* Stack chart and history content within their panels. */
 .chart, .history { display: flex; flex-direction: column }
 svg { width: 100%; height: clamp(120px, 16vh, 220px); flex: auto; fill: #496371; font-size: 18px }
 small, footer, article, th { color: #486271; font-size: 13px }

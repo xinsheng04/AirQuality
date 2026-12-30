@@ -29,6 +29,7 @@ session = None
 
 
 def connect(client, userdata, flags, reason_code, properties):
+    # Subscribe to telemetry and command acknowledgement topics.
     if reason_code.is_failure:
         logging.error("MQTT %s", reason_code)
         return
@@ -37,6 +38,7 @@ def connect(client, userdata, flags, reason_code, properties):
 
 
 def valid_telemetry(packet, now):
+    # Reject packets with invalid counters, timestamps, or sensor ranges.
     for key in ("in", "out", "epoch", "entry_blocked", "exit_blocked", "uncertain"):
         if type(packet[key]) is not int or not 0 <= packet[key] < 2**32:
             return False
@@ -50,6 +52,7 @@ def valid_telemetry(packet, now):
 
 
 def receive(client, userdata, message):
+    # Validate each MQTT message, update control state, and persist readings.
     global session, engine
     if message.retain or len(message.payload) > TELEMETRY["max_packet_bytes"]:
         return
@@ -75,7 +78,9 @@ def receive(client, userdata, message):
 
             cars = packet["in"] - packet["out"]
             uncertain = bool(packet["uncertain"] or cars < 0)
-            result = engine.step(packet["epoch"], packet["pm25"], cars, uncertain, packet["humidity"])
+            result = engine.process_air_quality_reading(
+                packet["epoch"], packet["pm25"], cars, uncertain, packet["humidity"]
+            )
             row = {**packet, **result, "cars": None if uncertain else cars}
             storage.save_reading(db, boot, seq, now, row)
 
@@ -86,6 +91,7 @@ def receive(client, userdata, message):
 
 
 def records(limit):
+    # Read the latest dashboard rows under the database lock.
     with lock:
         return storage.records(db, limit)
 
@@ -94,6 +100,7 @@ class Handler(BaseHTTPRequestHandler):
     """Handle requests from the dashboard while MQTT runs in the background."""
 
     def do_GET(self):
+        # Serve dashboard assets and JSON/CSV data endpoints.
         path = self.path.split("?")[0]
         if path == "/api":
             data = json.dumps(
@@ -133,10 +140,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def log_message(self, *args):
+        # Keep the dashboard service quiet by suppressing default HTTP logs.
         pass
 
 
 if __name__ == "__main__":
+    # Start MQTT processing when credentials are configured, then serve HTTP.
     if os.environ.get("MQTT_PASSWORD"):
         client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2, client_id="preventive-cloud"

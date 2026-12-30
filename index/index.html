@@ -8,12 +8,14 @@
   <script defer src="script.js"></script>
 </head>
 <body>
+  <!-- Show connection status and provide the CSV export link. -->
   <header>
     <b>Tunnel 01</b>
     <span>Air quality &amp; ventilation</span>
     <span id="status" role="status">Connecting…</span>
     <a href="./recent.csv">Export recent CSV</a>
   </header>
+  <!-- Present current ventilation status, measurements, and trend history. -->
   <main>
     <div class="overview">
       <aside>
@@ -43,6 +45,7 @@
       </div>
     </section>
   </main>
+  <!-- Clarify the limits of command acknowledgements and particle readings. -->
   <footer>Acknowledgement confirms command acceptance, not fan rotation. Particle readings cannot identify the source or establish safe entry.</footer>
 </body>
 </html>

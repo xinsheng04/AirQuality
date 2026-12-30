@@ -1,23 +1,30 @@
+// Look up a dashboard element by its identifier.
 const dashboard = id => document.getElementById(id);
+// Convert a Unix timestamp into the user's local time.
 const localTime = row => new Date(row.ts * 1000).toLocaleTimeString();
+// Format a fan state for display.
 const fanState = row => row?.fan == null ? 'NULL' : row.fan ? 'ON' : 'OFF';
+// Format a gate sensor state for display.
 const gateState = value => value == null ? 'NULL' : value ? 'Busy' : 'Clear';
 const bootstrapTimeoutMs = 5000;
 let settings;
 
 function element(tag, text) {
+  // Create a text-safe DOM element for dashboard values.
   const node = document.createElement(tag);
   node.textContent = text ?? 'NULL';
   return node;
 }
 
 function lampLabel(output) {
+  // Describe a warning lamp and whether it is blinking.
   if (!output) return null;
   const name = output.lamp[0].toUpperCase() + output.lamp.slice(1);
   return output.blink ? name + ' blinking' : name;
 }
 
 function renderCards(row, live) {
+  // Render the current measurement and command summary cards.
   const forecast = 'Predicted PM2.5 (' + settings.forecast_seconds + 's)';
   dashboard('forecast-header').textContent = forecast;
   const output = settings.outputs[row.led];
@@ -44,6 +51,7 @@ function renderCards(row, live) {
 }
 
 function renderLog(rows) {
+  // Render recent telemetry as table rows.
   dashboard('log').replaceChildren(...rows.slice(0, settings.log_rows).map(row => {
     const tr = document.createElement('tr');
     const values = [localTime(row), row.pm25, row.forecast, row.cars, row.mode,
@@ -54,6 +62,7 @@ function renderLog(rows) {
 }
 
 function renderChart(rows) {
+  // Draw PM2.5 samples and threshold lines as an SVG chart.
   const { moderate, severe } = settings.pm25;
   const values = rows.map(row => row.pm25).filter(value => Number.isFinite(value));
   const ceiling = Math.max(severe * 1.15, ...values);
@@ -87,6 +96,7 @@ function renderChart(rows) {
 }
 
 function clearTelemetry(message) {
+  // Reset the dashboard when telemetry is unavailable.
   dashboard('status').classList.remove('live');
   dashboard('mode').dataset.lamp = 'off';
   dashboard('mode').textContent = message;
@@ -98,6 +108,7 @@ function clearTelemetry(message) {
 }
 
 function render({ broker, now, rows }) {
+  // Update status, details, history, and chart from the API response.
   const row = rows[0];
   const live = Boolean(broker && row && row.fan != null && now - row.ts < settings.stale_seconds);
   const status = dashboard('status');
@@ -119,12 +130,14 @@ function render({ broker, now, rows }) {
 }
 
 async function fetchJson(path) {
+  // Fetch one JSON endpoint with the configured timeout.
   const response = await fetch(path, { signal: AbortSignal.timeout(settings?.timeout_ms ?? bootstrapTimeoutMs) });
   if (!response.ok) throw new Error(response.statusText);
   return response.json();
 }
 
 async function update() {
+  // Refresh settings and telemetry, then schedule the next poll.
   try {
     settings ??= await fetchJson('./constants.json');
     render(await fetchJson('./api'));
