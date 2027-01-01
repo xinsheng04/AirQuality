@@ -30,6 +30,13 @@ def validate(config):
     require(type(start) is type(release) is int and 0 <= release < start,
             "expected 0 <= release_cars < start_cars")
 
+    busy, full = traffic["busy_cars"], traffic["full_cars"]
+    require(type(busy) is type(full) is int and start < busy < full, "invalid traffic bands")
+    c = config["climate"]
+    require(all(number(c[k]) for k in ("warm_c", "hot_c", "alert_c", "dry_percent"))
+            and 0 <= c["warm_c"] < c["hot_c"] < c["alert_c"] <= config["sensors"]["temperature"][1]
+            and 0 <= c["dry_percent"] < rh, "invalid climate bands")
+
     trend, telemetry, device = config["trend"], config["telemetry"], config["device"]
     clear = config["clear_seconds"]
     require(type(clear) is int and clear > 0, "clear_seconds must be a positive integer")
@@ -50,8 +57,8 @@ def validate(config):
 
     codes = set()
     outputs = config["outputs"]
-    require(set(outputs) == {"normal", "unavailable", "preventive", "moderate", "severe"},
-            "expected five output states")
+    require(set(outputs) == {"normal", "unavailable", "preventive", "moderate", "severe", "humid", "anomaly"},
+            "expected seven output states")
     for name, output in outputs.items():
         code, pwm = output["code"], output["pwm"]
         require(isinstance(code, str) and re.fullmatch("[a-zA-Z]", code) and code not in codes,
@@ -60,7 +67,7 @@ def validate(config):
         require(output["lamp"] in ("off", "red", "yellow", "green") and type(output["blink"]) is bool,
                 f"invalid lamp for {name}")
         require(type(pwm) is int and 0 <= pwm <= 255
-                and (pwm == 0) == (name in ("normal", "unavailable")), f"invalid PWM for {name}")
+                and (pwm == 0) == (name in ("normal", "unavailable", "humid", "anomaly")), f"invalid PWM for {name}")
     require(outputs["unavailable"]["lamp"] == "off", "missing PM must turn off the LEDs")
 
 
@@ -70,6 +77,7 @@ CONFIG = json.loads(
 # Validate once before exposing shared settings to the application.
 validate(CONFIG)
 
+CLIMATE = CONFIG["climate"]
 PM25 = CONFIG["pm25"]
 TRAFFIC = CONFIG["traffic"]
 TREND = CONFIG["trend"]

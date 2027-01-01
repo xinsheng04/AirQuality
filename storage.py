@@ -28,12 +28,12 @@ def save_reading(db, boot, seq, now, row, reading_id=None):
         """INSERT INTO AQ_Telemetry (
             ReadingID, SessionID, SequenceNo, ReceivedAt, EntryCount, ExitCount,
             VehicleCount, EntryBlocked, ExitBlocked, PM25, Temperature, Humidity,
-            ForecastPM25, PMSlope, DecisionID, QualityNote
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ForecastPM25, PMSlope, DecisionID, QualityNote, AutoPWM, CommandPWM, ManualPWM
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (reading_id, session_id, seq, now, row["in"], row["out"], row["cars"],
          row["entry_blocked"], row["exit_blocked"], row["pm25"], row["temperature"],
          row["humidity"], row["forecast"], row["slope"], decision_id,
-         row["quality"]),
+         row["quality"], row.get("pwm"), row.get("command_pwm"), row.get("manual_pwm")),
     )
 
 
@@ -98,6 +98,10 @@ def initialize(db):
         )""")
         db.execute("""CREATE INDEX IF NOT EXISTS AQ_AckByReading
                       ON AQ_Acknowledgement(ReadingID, AcknowledgementID)""")
+        existing = {r[1] for r in db.execute("PRAGMA table_info(AQ_Telemetry)")}
+        for column in ("AutoPWM", "CommandPWM", "ManualPWM"):
+            if column not in existing:
+                db.execute(f"ALTER TABLE AQ_Telemetry ADD COLUMN {column} INTEGER")
         if legacy:
             for rid, boot, seq, ts, body, reply in db.execute(
                 "SELECT id, boot, seq, ts, body, ack FROM AQ_Legacy ORDER BY id"
@@ -128,12 +132,12 @@ def save_acknowledgement(db, boot, seq, now, packet, ack_seconds):
     db.execute(
         """INSERT INTO AQ_Acknowledgement
            (ReadingID, LEDCode, FanOn, AcknowledgedAt)
-           SELECT t.ReadingID, d.LEDCode, d.FanOn, ?
+           SELECT t.ReadingID, d.LEDCode, t.CommandPWM > 0, ?
            FROM AQ_Telemetry t JOIN AQ_Session s USING(SessionID)
            JOIN AQ_Decision d USING(DecisionID)
            WHERE s.DeviceBoot=? AND t.SequenceNo=? AND t.ReceivedAt>=?
-             AND d.LEDCode=? AND d.FanOn=?""",
-        (now, boot, seq, now - ack_seconds, packet["led"], packet["fan"]),
+             AND d.LEDCode=? AND (t.CommandPWM > 0)=? AND t.CommandPWM=?""",
+        (now, boot, seq, now - ack_seconds, packet["led"], packet["fan"], packet["pwm"]),
     )
 
 
@@ -149,7 +153,7 @@ def records(db, limit):
                EntryBlocked AS entry_blocked, ExitBlocked AS exit_blocked,
                AirQualityMode AS mode, d.LEDCode AS led,
                Reason AS reason, ActionRecommendation AS pic, QualityNote AS quality,
-               d.FanOn AS fan, PMSlope AS slope, ForecastPM25 AS forecast,
+               d.FanOn AS auto_fan, AutoPWM AS auto_pwm, CommandPWM AS pwm, ManualPWM AS manual_pwm, PMSlope AS slope, ForecastPM25 AS forecast,
                ReceivedAt AS ts, VehicleCount AS cars,
                a.LEDCode AS ack_led, a.FanOn AS ack_fan, a.AcknowledgedAt AS ack_at
         FROM AQ_Telemetry t JOIN AQ_Decision d USING(DecisionID)
@@ -162,8 +166,11 @@ def records(db, limit):
     rows = []
     for record in cursor:
         row = dict(record)
-        row["fan"] = bool(row["fan"])
+        row["auto_fan"] = bool(row["auto_fan"])
+        row["fan"] = row["auto_fan"] if row["pwm"] is None else row["pwm"] > 0
         led, fan, at = row.pop("ack_led"), row.pop("ack_fan"), row.pop("ack_at")
         row["ack"] = None if at is None else dict(led=led, fan=bool(fan), at=at)
+        if row["ack"] is not None and row["pwm"] is not None:
+            row["ack"]["pwm"] = row["pwm"]
         rows.append(row)
     return rows

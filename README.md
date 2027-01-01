@@ -37,28 +37,41 @@ If changing the topic prefix, also update the broker permissions in [live.acl](.
 
 ### Ventilation rules
 
-The controller applies these rules in order. Recovery uses the preventive output.
+The PM trend uses the original 60-second window and 30-second projection.
+The highest applicable demand wins. These are configurable tabletop demo values.
 
-| Condition | Output state |
+| Input | Automatic fan demand |
 |---|---|
-| PM unavailable | Unavailable: immediately stop the fan and clear the trend |
-| PM above the severe limit | Severe |
-| PM at or above the moderate limit, including the severe boundary | Moderate; high humidity changes the warning only |
-| Rising forecast reaches the moderate limit | Preventive (forecast) |
-| Reliable occupancy reaches the start count | Preventive (traffic) |
-| Previously running and recovery not yet complete | Recovery |
-| Otherwise | Normal |
+| Current PM2.5 or rising forecast from 50 through 150 µg/m³ | 70% |
+| Current PM2.5 or rising forecast above 150 µg/m³ | 100% |
+| 3–4, 5–7, or at least 8 vehicles | 40%, 70%, or 100% respectively |
+| Temperature ≥34°C or ≥38°C | 40% or 70% respectively |
+| No demand after running | 40% until PM ≤40 and count ≤2 for 20 seconds |
+| Missing PM | Off, lamps off, trend reset, including in manual mode |
 
-The forecast projects the latest PM value using a least-squares slope. A rising
-trend also requires the latest value to exceed the reading two samples earlier.
-A new boot, missing PM, clock reversal or excessive gap resets the trend.
+Negative occupancy is excluded. Missing temperature or RH disables rules requiring it.
+The LEDs remain automatic. Red blinks at ≥40°C with RH ≤35% as an environmental
+alert only. Otherwise severe measured PM gives steady red, RH >80% gives blinking
+yellow, moderate measured PM or warmth gives yellow, and preventive ventilation
+or recovery gives blinking green. Idle is green. This is not a fire detector.
+Test motor startup at 40% on your own hardware. Duty cycle does not measure RPM.
 
-With the supplied settings, five vehicles start the fan even at low PM. At four
-vehicles the fan keeps its previous state. To stop, PM must stay at or below
-40 µg/m³ and occupancy at or below three for 20 continuous seconds, with no
-new start condition. A blocked gate is still reported for diagnostics, but it
-does not make an otherwise valid vehicle count uncertain. Only an impossible
-negative occupancy (more exits than entries) is excluded from control decisions.
+### Dashboard fan control
+
+Select Off, 40%, 70% or 100% to override fan duty on the next valid telemetry
+cycle (normally 3 seconds). Auto returns to the current controller recommendation.
+The last selection is shared across browsers, survives page closure and ESP32
+reconnects, and resets to Auto on backend restart. The controller keeps forecasting
+and updating recovery during manual operation. Manual Off can suppress even a
+severe automatic demand. Keep this prototype behind the private SSH tunnel.
+The device clears outputs on connection loss or stale commands (15 seconds).
+The selection resumes when valid data returns.
+
+The backend adds nullable AutoPWM, CommandPWM and ManualPWM columns to
+AQ_Telemetry automatically. Values are 0–255. Null ManualPWM means Auto for new
+rows. Earlier records have no PWM data. AQ_Decision.FanOn stores automatic demand.
+Acknowledgements must match the issued PWM, LED and fan flag for the same boot
+and sequence. CSV export includes all three PWM fields and the matching reply.
 
 ### Hardware and troubleshooting
 
@@ -77,8 +90,8 @@ and press EN to reset.
 For missing PM readings, check warm-up time and the Plantower UART connection.
 For missing acknowledgements, compare `boot` and `seq` in Serial Monitor.
 Under the configured prefix, the device publishes `telemetry`, receives
-`command` (`boot:seq:M<protocol>:led:fan`) and publishes `state`. The last digit
-is 0 or 1; the ESP32 looks up the PWM duty for that LED code.
+`command` (`boot:seq:M4:led:pwm`) and publishes `state`. The final field
+is an independent decimal PWM duty from 0 to 255. Update both ends together.
 
 The server exposes the dashboard at `/`, its active display settings at
 `/constants.json`, newest readings first at `/api`, and oldest readings first
@@ -131,26 +144,22 @@ The installer will run the controller tests, create a Python virtual environment
 
 Upload the `TunnelAirQuality.ino` file to the NodeMCU controller via Arduino IDE (refer section 3).
 
-### 2. Firmware update
-If the firmware has been setup previously, but needs to be updated, do the following:
-1. Start the `air-quality-processing` VM and open its SSH terminal.
-2. Run
-```bash
-rm AirQuality.zip
-```
-to remove the old installation.
-3. Upload the new firmware and run:
+### 2. Update an existing installation
+
+Upload AirQuality_Threshold.zip to the VM home directory. Start the existing
+service and use a separate staging folder. Keep the archive private since it
+includes the original secrets.h.
 
 ```bash
 cd ~
 stage=$(mktemp -d)
-python3 -m zipfile -e 'AirQuality.zip' "$stage"
+python3 -m zipfile -e AirQuality_Threshold.zip "$stage"
 bash "$stage/AirQuality/util/update.sh"
 ```
 
-The update script tests the application, backs up the existing files, replaces the backend and dashboard files, restarts the service, and verifies port `8000`.
-
-4. Reupload the `TunnelAirQuality.ino` file to the NodeMCU if needed (refer section 3).
+The script backs up the running installation and database. Flash the new ESP32
+sketch from the extracted project on your computer. Both ends require M4.
+Reload the dashboard after the update.
 
 ### 3. Uploading / reuploading the ESP32 firmware
 
@@ -223,7 +232,7 @@ Readings share a decision when all five non-key values match.
 | DecisionID | INTEGER | PK. Identifies a reusable controller decision. |
 | AirQualityMode | TEXT | Controller classification, such as normal, preventive, moderate, severe, recovery or unavailable. |
 | LEDCode | TEXT | Command code from the `outputs` table in [constants.json](./constants/constants.json). |
-| FanOn | INTEGER | Commanded fan state: 0 = off, 1 = on. |
+| FanOn | INTEGER | Automatic fan demand, 0 = off, 1 = on. |
 | Reason | TEXT | Explains why the controller selected the response. |
 | ActionRecommendation | TEXT | Suggested action for the person in charge. |
 

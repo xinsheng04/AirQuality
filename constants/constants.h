@@ -2,7 +2,7 @@
 #pragma once
 
 #define BASE "airquality/zone1/live/"
-constexpr unsigned PROTOCOL = 3;
+constexpr unsigned PROTOCOL = 4;
 constexpr unsigned INTERVAL_MS = 3000;
 constexpr unsigned STALE_MS = 15000;
 constexpr unsigned COMMAND_MS = 9000;
@@ -31,7 +31,9 @@ struct Command { char code; int lamp; bool blink; int pwm; };
 constexpr Command commands[] = {
     {'X', -1, false, 0},
     {'G', GREEN_PIN, false, 0},
-    {'g', GREEN_PIN, true, 128},
-    {'Y', YELLOW_PIN, false, 191},
+    {'g', GREEN_PIN, true, 102},
+    {'Y', YELLOW_PIN, false, 179},
+    {'y', YELLOW_PIN, true, 0},
+    {'r', RED_PIN, true, 0},
     {'R', RED_PIN, false, 255},
 };

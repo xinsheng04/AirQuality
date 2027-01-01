@@ -86,7 +86,9 @@ char bootId[20], packet[384], ack[160];
 uint32_t seq = 0, sentAt = 0;
 bool pending = false;
 
-// Low four bits: one-based command index (zero means idle). Upper bits: millis().
+// Atomically transfer lamp index, 8-bit PWM and the low 20 bits of millis().
+constexpr uint32_t TIME_MASK = 0xFFFFFU;
+static_assert(STALE_MS < TIME_MASK / 2, "Stale timeout exceeds clock range");
 constexpr uint32_t INDEX_MASK = 15U;
 constexpr unsigned COMMAND_COUNT = sizeof(commands) / sizeof(commands[0]);
 static_assert(COMMAND_COUNT <= INDEX_MASK, "Command index must fit in four bits");
@@ -142,14 +144,15 @@ void runHardwareTask(void*) {
     now = millis();
     unsigned index = word & INDEX_MASK;
     const Command* active = index ? &commands[index - 1] : nullptr;
-    if (active && (now - (word & ~INDEX_MASK) >= STALE_MS ||
-                   (next.pm < 0 && (active->lamp >= 0 || active->pwm)))) {
+    unsigned duty = (word >> 4) & 255U;
+    if (active && (((now - (word >> 12)) & TIME_MASK) >= STALE_MS ||
+                   (next.pm < 0 && (active->lamp >= 0 || duty)))) {
       output.compare_exchange_strong(word, 0);
       word = 0;
       active = nullptr;
     }
 
-    analogWrite(FAN_PIN, active ? active->pwm : 0);
+    analogWrite(FAN_PIN, active ? duty : 0);
     bool lit = active && (!active->blink || (now / BLINK_HALF_PERIOD_MS) % 2 == 0);
     for (int pin : lamps)
       digitalWrite(pin, lit && pin == active->lamp ? HIGH : LOW);
@@ -163,21 +166,26 @@ void handleMqttCommand(char* topic, byte* buf, unsigned len) {
   if (strcmp(topic, BASE "command") || !pending || millis() - sentAt > COMMAND_MS) return;
   char prefix[50];
   int n = snprintf(prefix, sizeof(prefix), "%s:%lu:M%u:", bootId, (unsigned long)seq, PROTOCOL);
-  if (n < 0 || n >= sizeof(prefix) || len != n + 3 || memcmp(prefix, buf, n) || buf[n + 1] != ':') return;
+  if (n < 0 || n >= sizeof(prefix) || len < n + 3 || len > n + 5 || memcmp(prefix, buf, n) || buf[n + 1] != ':') return;
 
   char led = buf[n];
   unsigned index = 0;
   while (index < COMMAND_COUNT && commands[index].code != led) ++index;
   if (index == COMMAND_COUNT) return;
-  bool fan = commands[index].pwm > 0;
-  if (buf[n + 2] != (fan ? '1' : '0')) return;
+  unsigned duty = 0;
+  for (unsigned i = n + 2; i < len; ++i) {
+    if (buf[i] < '0' || buf[i] > '9') return;
+    duty = duty * 10 + (buf[i] - '0');
+  }
+  if (duty > 255 || (commands[index].lamp < 0 && duty != 0)) return;
+  bool fan = duty > 0;
 
   pending = false;
-  awaitingWrite = (millis() & ~INDEX_MASK) | (index + 1);
+  awaitingWrite = ((millis() & TIME_MASK) << 12) | (duty << 4) | (index + 1);
   applied.store(0);
   output.store(awaitingWrite);
-  snprintf(ack, sizeof(ack), R"({"boot":"%s","seq":%lu,"led":"%c","fan":%s,"matrix":%u})", bootId,
-           (unsigned long)seq, led, fan ? "true" : "false", PROTOCOL);
+  snprintf(ack, sizeof(ack), R"({"boot":"%s","seq":%lu,"led":"%c","fan":%s,"pwm":%u,"matrix":%u})", bootId,
+           (unsigned long)seq, led, fan ? "true" : "false", duty, PROTOCOL);
 }
 
 void setup() {

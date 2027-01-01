@@ -27,7 +27,10 @@ class ControlTests(unittest.TestCase):
                 controller.process_air_quality_reading(1, pm, release)
                 decision = controller.process_air_quality_reading(2, high_pm, cars)
                 self.assertTrue(decision["fan"])
-                self.assertIn(f"≤ {pm}", decision["reason"])
+                if cars >= start:
+                    self.assertEqual(decision["mode"], "Preventive — traffic")
+                else:
+                    self.assertIn(f"≤ {pm}", decision["reason"])
                 for t in range(3, 3 + CLEAR_SECONDS):
                     self.assertEqual(controller.process_air_quality_reading(t, pm, release)["mode"], "Recovery")
                 self.assertFalse(controller.process_air_quality_reading(3 + CLEAR_SECONDS, pm, release)["fan"])
@@ -64,3 +67,16 @@ class ControlTests(unittest.TestCase):
                 config[section][key] = value
                 with self.assertRaises(ValueError):
                     validate(config)
+
+    def test_thresholds(self):
+        from control import determine_air_quality_decision as decide
+        for count, duty in enumerate([0, 0, 0, 102, 102, 179, 179, 179, 255]):
+            self.assertEqual(decide(10, 60, count)["pwm"], duty)
+        for temp, rh, led, duty in [(33, 80, "G", 0), (34, 60, "Y", 102),
+                                    (38, 60, "Y", 179), (40, 35, "r", 179),
+                                    (30, 81, "y", 0), (38, 81, "y", 179)]:
+            result = decide(10, rh, 0, temperature=temp)
+            self.assertEqual((result["led"], result["pwm"]), (led, duty))
+        self.assertEqual(decide(151, 90, 0, temperature=34)["led"], "R")
+        self.assertEqual(decide(70, 45, 8)["pwm"], 255)
+        self.assertEqual(decide(None, 35, 8, temperature=40)["pwm"], 0)

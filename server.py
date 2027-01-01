@@ -26,6 +26,7 @@ db = sqlite3.connect("airquality_live.db", check_same_thread=False)
 storage.initialize(db)
 engine = Controller()
 session = None
+manual_pwm = None  # Shared by dashboards until Auto or a service restart.
 
 
 def connect(client, userdata, flags, reason_code, properties):
@@ -66,7 +67,7 @@ def receive(client, userdata, message):
         now = int(time.time())
         with lock, db:
             if message.topic == base + "state":
-                if isinstance(packet.get("led"), str) and type(packet.get("fan")) is bool:
+                if isinstance(packet.get("led"), str) and type(packet.get("fan")) is bool and type(packet.get("pwm")) is int:
                     storage.save_acknowledgement(db, boot, seq, now, packet, TELEMETRY["ack_seconds"])
                 return
             if message.topic != base + "telemetry" or not valid_telemetry(packet, now):
@@ -81,13 +82,15 @@ def receive(client, userdata, message):
             # cumulative count. Only an impossible negative occupancy is excluded.
             uncertain = cars < 0
             result = engine.process_air_quality_reading(
-                packet["epoch"], packet["pm25"], cars, uncertain, packet["humidity"]
+                packet["epoch"], packet["pm25"], cars, uncertain, packet["humidity"], packet["temperature"]
             )
-            row = {**packet, **result, "cars": None if uncertain else cars}
+            # Only the outgoing fan duty changes. The controller keeps its own history.
+            duty = result["pwm"] if manual_pwm is None or packet["pm25"] is None else manual_pwm
+            row = {**packet, **result, "cars": None if uncertain else cars,
+                   "command_pwm": duty, "manual_pwm": manual_pwm}
             storage.save_reading(db, boot, seq, now, row)
-
-        command = f"{boot}:{seq}:M{PROTOCOL}:{result['led']}:{int(result['fan'])}"
-        client.publish(base + "command", command)
+            command = f"{boot}:{seq}:M{PROTOCOL}:{result['led']}:{duty}"
+            client.publish(base + "command", command)
     except (ValueError, TypeError, KeyError, OverflowError):
         logging.warning("Malformed packet skipped")
 
@@ -101,12 +104,33 @@ def records(limit):
 class Handler(BaseHTTPRequestHandler):
     """Handle requests from the dashboard while MQTT runs in the background."""
 
+    def do_POST(self):
+        global manual_pwm
+        if self.path != "/api/fan":
+            return self.send_error(404)
+        # A cross-origin form cannot supply this custom header.
+        if self.headers.get("X-Fan-Control") != "1" or self.headers.get_content_type() != "application/json":
+            return self.send_error(403)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 128:
+                raise ValueError
+            duty = json.loads(self.rfile.read(size))["pwm"]
+            if duty is not None and (type(duty) is not int or not 0 <= duty <= 255):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            return self.send_error(400)
+        with lock:
+            manual_pwm = duty
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
         # Serve dashboard assets and JSON/CSV data endpoints.
         path = self.path.split("?")[0]
         if path == "/api":
             data = json.dumps(
-                dict(protocol=PROTOCOL, broker=client is not None and client.is_connected(),
+                dict(protocol=PROTOCOL, manual_pwm=manual_pwm, broker=client is not None and client.is_connected(),
                      now=int(time.time()), rows=records(DASHBOARD["history_rows"]))
             ).encode()
             content_type = "application/json"

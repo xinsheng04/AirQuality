@@ -5,11 +5,12 @@
     "release": 40
   },
   "traffic": {
-    "start_cars": 5,
-    "release_cars": 3
+    "start_cars": 3, "busy_cars": 5, "full_cars": 8,
+    "release_cars": 2
   },
   "clear_seconds": 20,
   "high_humidity_percent": 80,
+  "climate": { "warm_c": 34, "hot_c": 38, "alert_c": 40, "dry_percent": 35 },
   "trend": {
     "window_seconds": 60,
     "max_gap_seconds": 12,
@@ -20,12 +21,14 @@
   "outputs": {
     "unavailable": { "code": "X", "lamp": "off",    "blink": false, "pwm": 0 },
     "normal":      { "code": "G", "lamp": "green",  "blink": false, "pwm": 0 },
-    "preventive":  { "code": "g", "lamp": "green",  "blink": true,  "pwm": 128 },
-    "moderate":    { "code": "Y", "lamp": "yellow", "blink": false, "pwm": 191 },
+    "preventive":  { "code": "g", "lamp": "green",  "blink": true,  "pwm": 102 },
+    "moderate":    { "code": "Y", "lamp": "yellow", "blink": false, "pwm": 179 },
+    "humid":       { "code": "y", "lamp": "yellow", "blink": true, "pwm": 0 },
+    "anomaly":     { "code": "r", "lamp": "red", "blink": true, "pwm": 0 },
     "severe":      { "code": "R", "lamp": "red",    "blink": false, "pwm": 255 }
   },
   "telemetry": {
-    "protocol": 3,
+    "protocol": 4,
     "topic_prefix": "airquality/zone1/live/",
     "interval_seconds": 3,
     "stale_seconds": 15,

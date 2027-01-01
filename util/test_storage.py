@@ -75,7 +75,7 @@ class StorageTests(unittest.TestCase):
         send("telemetry", 101, seq=2, entry_blocked=1, exit_blocked=1, uncertain=1)
         send("state", 100, led=OUTPUTS["severe"]["code"], fan=False)
         for now in (100, deadline, deadline + 1):
-            send("state", now, led=normal, fan=False)
+            send("state", now, led=normal, fan=False, pwm=0)
         self.assertEqual(client.publish.call_count, 2)
         client.publish.assert_called_with(
             server.base + "command", f"{packet['boot']}:2:M{protocol}:{normal}:0"
@@ -89,4 +89,23 @@ class StorageTests(unittest.TestCase):
         newest, older = server.records(2)
         self.assertIsNone(newest["ack"])
         self.assertIs(older["fan"], False)
-        self.assertEqual(older["ack"], dict(led=normal, fan=False, at=deadline))
+        self.assertEqual(older["ack"], dict(led=normal, fan=False, pwm=0, at=deadline))
+
+        # Force off while PM rises, reject an incorrect PWM acknowledgement,
+        # then restore automatic control without resetting the trend.
+        with patch.object(server, "manual_pwm", 0):
+            for i in range(3, 14):
+                now = 100 + 3 * i
+                send("telemetry", now, seq=i, epoch=now, pm25=10 + 3*i)
+            row = server.records(1)[0]
+            self.assertGreater(row["forecast"], 50)
+            self.assertEqual((row["auto_pwm"], row["pwm"]), (179, 0))
+            send("state", now, seq=i, led=row["led"], fan=False, pwm=179)
+            self.assertIsNone(server.records(1)[0]["ack"])
+            send("state", now, seq=i, led=row["led"], fan=False, pwm=0)
+            self.assertEqual(server.records(1)[0]["ack"]["pwm"], 0)
+        send("telemetry", 142, seq=14, epoch=142, pm25=52)
+        self.assertTrue(client.publish.call_args.args[1].endswith(":Y:179"))
+        with patch.object(server, "manual_pwm", 255):
+            send("telemetry", 145, seq=15, epoch=145, pm25=None)
+            self.assertTrue(client.publish.call_args.args[1].endswith(":X:0"))

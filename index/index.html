@@ -31,6 +31,17 @@
         <small id="legend">Waiting for measurements</small>
       </section>
     </div>
+    <section class="fan-panel" aria-label="Fan control">
+      <div><h2>Fan control</h2><span id="fan-mode" role="status">Connecting…</span></div>
+      <div class="fan-actions" role="group" aria-label="Select fan duty">
+        <button data-duty="auto" disabled>Auto</button>
+        <button data-duty="0" disabled>Off</button>
+        <button data-duty="102" disabled>40%</button>
+        <button data-duty="179" disabled>70%</button>
+        <button data-duty="255" disabled>100%</button>
+      </div>
+      <small id="fan-note" role="status"></small>
+    </section>
     <section id="cards" aria-label="Tunnel readings"></section>
     <section class="history">
       <h2>Decisions and acknowledgements</h2>
@@ -38,7 +49,7 @@
         <table>
           <thead><tr>
             <th>Local time</th><th>Current PM2.5</th><th id="forecast-header">Predicted PM2.5</th><th>Tunnel Occupancy</th>
-            <th>Mode</th><th>Fan Command</th><th>Fan Acknowledgement</th>
+            <th>Automatic mode</th><th>Auto PWM</th><th>Fan Command</th><th>Fan Acknowledgement</th>
           </tr></thead>
           <tbody id="log"></tbody>
         </table>

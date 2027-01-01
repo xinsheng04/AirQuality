@@ -3,7 +3,8 @@ const dashboard = id => document.getElementById(id);
 // Convert a Unix timestamp into the user's local time.
 const localTime = row => new Date(row.ts * 1000).toLocaleTimeString();
 // Format a fan state for display.
-const fanState = row => row?.fan == null ? 'NULL' : row.fan ? 'ON' : 'OFF';
+const percent = pwm => pwm == null ? '—' : Math.round(pwm * 100 / 255) + '%';
+const fanState = row => row?.pwm != null ? percent(row.pwm) : row?.fan == null ? 'NULL' : row.fan ? 'ON' : 'OFF';
 // Format a gate sensor state for display.
 const gateState = value => value == null ? 'NULL' : value ? 'Busy' : 'Clear';
 const bootstrapTimeoutMs = 5000;
@@ -27,8 +28,7 @@ function renderCards(row, live) {
   // Render the current measurement and command summary cards.
   const forecast = 'Predicted PM2.5 (' + settings.forecast_seconds + 's)';
   dashboard('forecast-header').textContent = forecast;
-  const output = settings.outputs[row.led];
-  const duty = output ? Math.round(output.pwm * 100 / 255) + '%' : null;
+  const duty = percent(row.pwm);
   const cards = [
     ['Current PM2.5 (µg/m³)', row.pm25],
     [forecast + ' [µg/m³]', row.forecast],
@@ -38,7 +38,7 @@ function renderCards(row, live) {
     ['Entrance / Exit Sensors', [row.entry_blocked, row.exit_blocked].map(gateState).join(' / ')],
     ['Temperature (°C)', row.temperature],
     ['Relative Humidity (%)', row.humidity],
-    ['Fan Command', live ? fanState(row) : null],
+    ['Automatic PWM', live ? percent(row.auto_pwm) : null],
     ['Fan PWM Target', live ? duty : null],
     ['Fan Acknowledgement', live ? (row.ack ? fanState(row.ack) : 'Pending') : null],
     ['Warning Light Status', live ? lampLabel(settings.outputs[row.ack?.led]) : null]
@@ -55,7 +55,7 @@ function renderLog(rows) {
   dashboard('log').replaceChildren(...rows.slice(0, settings.log_rows).map(row => {
     const tr = document.createElement('tr');
     const values = [localTime(row), row.pm25, row.forecast, row.cars, row.mode,
-                    fanState(row), fanState(row.ack)];
+                    percent(row.auto_pwm), (row.manual_pwm == null ? 'Auto ' : 'Manual ') + fanState(row), fanState(row.ack)];
     tr.append(...values.map(value => element('td', value)));
     return tr;
   }));
@@ -107,10 +107,51 @@ function clearTelemetry(message) {
   dashboard('legend').textContent = 'Waiting for measurements';
 }
 
-function render({ broker, now, rows }) {
+const buttons = [...document.querySelectorAll('[data-duty]')];
+let saving = false;
+let revision = 0;
+function showFan(value, row, live) {
+  const manual = value != null;
+  dashboard('fan-mode').textContent = manual ? 'Manual — ' + percent(value) : 'Automatic';
+  for (const button of buttons) {
+    button.disabled = saving || (button.dataset.duty !== 'auto' && (!live || row.pm25 == null));
+    button.setAttribute('aria-pressed', button.dataset.duty === (manual ? String(value) : 'auto'));
+  }
+  dashboard('fan-note').textContent = !live ? 'Waiting for live data' :
+    row.pm25 == null ? 'PM unavailable — fan held off' :
+    row.manual_pwm !== value ? 'Waiting for next reading' :
+    !row.ack ? 'Waiting for device acknowledgement' :
+    manual ? 'Override active until Auto or server restart' : 'Controller sets fan speed';
+}
+for (const button of buttons) button.onclick = async () => {
+  if (saving) return;
+  saving = true;
+  ++revision;
+  buttons.forEach(b => b.disabled = true);
+  const pwm = button.dataset.duty === 'auto' ? null : Number(button.dataset.duty);
+  dashboard('fan-note').textContent = 'Saving…';
+  try {
+    const result = await fetch('./api/fan', {
+      method: 'POST', headers: {'Content-Type':'application/json', 'X-Fan-Control':'1'},
+      body: JSON.stringify({pwm}), signal: AbortSignal.timeout(settings.timeout_ms)
+    });
+    if (!result.ok) throw new Error();
+    const data = await fetchJson('./api');
+    saving = false;
+    render(data);
+  } catch {
+    dashboard('fan-note').textContent = 'Setting unconfirmed. Checking again…';
+  } finally {
+    saving = false;
+    ++revision;
+  }
+};
+
+function render({ broker, now, rows, manual_pwm }) {
   // Update status, details, history, and chart from the API response.
   const row = rows[0];
   const live = Boolean(broker && row && row.fan != null && now - row.ts < settings.stale_seconds);
+  showFan(manual_pwm, row, live);
   const status = dashboard('status');
   status.classList.toggle('live', live);
   if (!broker) status.textContent = 'MQTT disconnected';
@@ -140,10 +181,15 @@ async function update() {
   // Refresh settings and telemetry, then schedule the next poll.
   try {
     settings ??= await fetchJson('./constants.json');
-    render(await fetchJson('./api'));
+    const before = revision;
+    const data = await fetchJson('./api');
+    if (!saving && before === revision) render(data);
   } catch {
     dashboard('status').textContent = 'Disconnected';
     clearTelemetry('Dashboard offline');
+    buttons.forEach(b => b.disabled = true);
+    dashboard('fan-mode').textContent = 'Control unavailable';
+    dashboard('fan-note').textContent = '';
   } finally {
     setTimeout(update, settings?.poll_ms ?? bootstrapTimeoutMs);
   }
