@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 ROOT_DIR=$(cd .. && pwd)
 cd "$ROOT_DIR"
 # Run offline checks before changing the service installation.
-python3 -m util.demo
+python3 -m util.checks pre
 # Refuse installation while the older live controller is active.
 if systemctl is-active --quiet tunnel-live.service; then
   echo 'Another live controller is running. Stop it before installing.'
@@ -14,7 +14,7 @@ fi
 if ! systemctl is-active --quiet airquality.service; then
   python3 - <<'PY'
 import socket
-from util.settings import SERVER
+from constants.BackendConstants import SERVER
 port = SERVER["http_port"]
 with socket.socket() as s:
     s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
@@ -28,6 +28,8 @@ sudo apt-get install -y python3-venv
 python3 -m venv .venv
 .venv/bin/python -m pip install paho-mqtt==2.1.0
 umask 077
+# Create and verify the UTC schema before registering the service.
+.venv/bin/python -m storage
 python3 - <<'PY'
 import getpass,os
 p=getpass.getpass('Mosquitto backend password (Enter to keep existing or show stored readings only): ')
@@ -80,7 +82,7 @@ UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable airquality
 sudo systemctl restart airquality
-if ! python3 -m util.healthcheck; then
+if ! python3 -m util.checks post; then
   sudo journalctl -u airquality -n 20 --no-pager
   exit 1
 fi

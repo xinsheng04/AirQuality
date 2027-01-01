@@ -1,176 +1,93 @@
-"""SQLite storage for tunnel readings. Callers own the connection and transaction."""
+"""Persistent measurements and static lookups for the tunnel dashboard."""
 
-import json
 import sqlite3
+from datetime import timedelta, timezone
 
+from constants.BackendConstants import ASSESSMENTS, DATABASE, OUTPUTS, PWM_LEVELS
 
-def save_reading(db, boot, seq, now, row, reading_id=None):
-    # Store the session, decision, and telemetry row in one transaction.
-    db.execute(
-        """INSERT INTO AQ_Session(DeviceBoot, FirstReceivedAt) VALUES (?, ?)
-           ON CONFLICT(DeviceBoot) DO NOTHING""", (boot, now)
-    )
-    session_id = db.execute(
-        "SELECT SessionID FROM AQ_Session WHERE DeviceBoot=?", (boot,)
-    ).fetchone()[0]
-    decision = (row["mode"], row["led"], row["fan"], row["reason"], row["pic"])
-    db.execute(
-        """INSERT INTO AQ_Decision
-           (AirQualityMode, LEDCode, FanOn, Reason, ActionRecommendation)
-           VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""", decision
-    )
-    decision_id = db.execute(
-        """SELECT DecisionID FROM AQ_Decision
-           WHERE AirQualityMode=? AND LEDCode=? AND FanOn=?
-             AND Reason=? AND ActionRecommendation=?""", decision
-    ).fetchone()[0]
-    db.execute(
-        """INSERT INTO AQ_Telemetry (
-            ReadingID, SessionID, SequenceNo, ReceivedAt, EntryCount, ExitCount,
-            VehicleCount, EntryBlocked, ExitBlocked, PM25, Temperature, Humidity,
-            ForecastPM25, PMSlope, DecisionID, QualityNote, AutoPWM, CommandPWM, ManualPWM
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (reading_id, session_id, seq, now, row["in"], row["out"], row["cars"],
-         row["entry_blocked"], row["exit_blocked"], row["pm25"], row["temperature"],
-         row["humidity"], row["forecast"], row["slope"], decision_id,
-         row["quality"], row.get("pwm"), row.get("command_pwm"), row.get("manual_pwm")),
-    )
+COMMANDS = tuple((output["code"], pwm) for state, output in OUTPUTS.items()
+                 for pwm in PWM_LEVELS if state != "unavailable" or pwm == 0)
+ASSESSMENT_IDS = {name: i for i, name in enumerate(ASSESSMENTS.values(), 1)}
+DECISION_IDS = {pair: i for i, pair in enumerate(COMMANDS, 1)}
 
 
 def initialize(db):
-    """Upgrade either six-column schema atomically, preserving IDs and decisions."""
-    # Create the current schema and migrate the legacy table when present.
+    """Seed once and verify stable IDs on subsequent starts."""
+    if any((v["code"], v["pwm"]) not in DECISION_IDS for v in OUTPUTS.values()):
+        raise ValueError("Configured output missing from AQ_Decision")
     db.execute("PRAGMA foreign_keys = ON")
     with db:
         db.execute("BEGIN IMMEDIATE")
-        tables = [name for name in ("pm_log", "AQ_Telemetry")
-                  if db.execute(f"PRAGMA table_info({name})").fetchone()]
-        if len(tables) > 1:
-            raise RuntimeError("Both telemetry tables exist; reconcile them before upgrading.")
-        legacy = False
-        if tables:
-            columns = [c[1] for c in db.execute(f"PRAGMA table_info({tables[0]})")]
-            if columns == ["id", "boot", "seq", "ts", "body", "ack"]:
-                db.execute(f"ALTER TABLE {tables[0]} RENAME TO AQ_Legacy")
-                legacy = True
-            elif tables[0] != "AQ_Telemetry" or "ReadingID" not in columns:
-                raise RuntimeError("Unrecognized telemetry schema")
-
-        db.execute("""CREATE TABLE IF NOT EXISTS AQ_Session (
-            SessionID INTEGER PRIMARY KEY,
-            DeviceBoot TEXT NOT NULL UNIQUE,
-            FirstReceivedAt INTEGER NOT NULL
+        db.execute("""CREATE TABLE IF NOT EXISTS AQ_Assessment (
+            AssessmentID INTEGER PRIMARY KEY,
+            AirQualityAssessment TEXT NOT NULL UNIQUE
         )""")
-        db.execute("""CREATE TABLE IF NOT EXISTS AQ_Decision (
+        db.execute(f"""CREATE TABLE IF NOT EXISTS AQ_Decision (
             DecisionID INTEGER PRIMARY KEY,
-            AirQualityMode TEXT NOT NULL,
-            LEDCode TEXT NOT NULL,
-            FanOn INTEGER NOT NULL CHECK (FanOn IN (0,1)),
-            Reason TEXT NOT NULL,
-            ActionRecommendation TEXT NOT NULL,
-            UNIQUE(AirQualityMode, LEDCode, FanOn, Reason, ActionRecommendation)
+            LEDCode TEXT NOT NULL CHECK(LEDCode IN {tuple(o['code'] for o in OUTPUTS.values())}),
+            PWMValue INTEGER NOT NULL CHECK(PWMValue IN {PWM_LEVELS}),
+            CHECK(LEDCode != '{OUTPUTS["unavailable"]["code"]}'  OR PWMValue = 0),
+            UNIQUE(LEDCode, PWMValue)
         )""")
         db.execute("""CREATE TABLE IF NOT EXISTS AQ_Telemetry (
-            ReadingID INTEGER PRIMARY KEY,
-            SessionID INTEGER NOT NULL REFERENCES AQ_Session(SessionID),
-            SequenceNo INTEGER NOT NULL,
-            ReceivedAt INTEGER NOT NULL,
-            EntryCount INTEGER NOT NULL,
-            ExitCount INTEGER NOT NULL,
-            VehicleCount INTEGER,
-            EntryBlocked INTEGER NOT NULL,
-            ExitBlocked INTEGER NOT NULL,
+            ReceivedAt TEXT PRIMARY KEY NOT NULL,
+            VehicleCount INTEGER CHECK(VehicleCount >= 0),
             PM25 REAL,
             Temperature REAL,
             Humidity REAL,
             ForecastPM25 REAL,
             PMSlope REAL,
+            AssessmentID INTEGER NOT NULL REFERENCES AQ_Assessment(AssessmentID),
+            AssessmentEvidence TEXT NOT NULL,
             DecisionID INTEGER NOT NULL REFERENCES AQ_Decision(DecisionID),
-            QualityNote TEXT NOT NULL,
-            UNIQUE(SessionID, SequenceNo)
-        )""")
-        db.execute("""CREATE TABLE IF NOT EXISTS AQ_Acknowledgement (
-            AcknowledgementID INTEGER PRIMARY KEY,
-            ReadingID INTEGER NOT NULL REFERENCES AQ_Telemetry(ReadingID),
-            LEDCode TEXT NOT NULL,
-            FanOn INTEGER NOT NULL CHECK (FanOn IN (0,1)),
-            AcknowledgedAt INTEGER NOT NULL
-        )""")
-        db.execute("""CREATE INDEX IF NOT EXISTS AQ_AckByReading
-                      ON AQ_Acknowledgement(ReadingID, AcknowledgementID)""")
-        existing = {r[1] for r in db.execute("PRAGMA table_info(AQ_Telemetry)")}
-        for column in ("AutoPWM", "CommandPWM", "ManualPWM"):
-            if column not in existing:
-                db.execute(f"ALTER TABLE AQ_Telemetry ADD COLUMN {column} INTEGER")
-        if legacy:
-            for rid, boot, seq, ts, body, reply in db.execute(
-                "SELECT id, boot, seq, ts, body, ack FROM AQ_Legacy ORDER BY id"
-            ):
-                save_reading(db, boot, seq, ts, json.loads(body), rid)
-                if reply is not None:
-                    ack = json.loads(reply)
-                    db.execute(
-                        """INSERT INTO AQ_Acknowledgement
-                           (ReadingID, LEDCode, FanOn, AcknowledgedAt) VALUES (?, ?, ?, ?)""",
-                        (rid, ack["led"], ack["fan"], ack["at"]),
-                    )
-            db.execute("DROP TABLE AQ_Legacy")
+            PWMIssuer TEXT NOT NULL CHECK(PWMIssuer IN ('AUTO','MANUAL'))
+        ) WITHOUT ROWID""")
+        assessments = list(enumerate(ASSESSMENTS.values(), 1))
+        commands = [(i, *pair) for i, pair in enumerate(COMMANDS, 1)]
+        db.executemany("INSERT OR IGNORE INTO AQ_Assessment VALUES (?,?)", assessments)
+        db.executemany("INSERT OR IGNORE INTO AQ_Decision VALUES (?,?,?)", commands)
+        if (db.execute("SELECT * FROM AQ_Assessment ORDER BY AssessmentID").fetchall() != assessments
+                or db.execute("SELECT * FROM AQ_Decision ORDER BY DecisionID").fetchall() != commands):
+            raise RuntimeError("Unexpected lookup values. Check database before starting.")
+        records(db, 0)
 
 
-def last_sequence(db, boot):
-    # Return the newest sequence already stored for a device boot.
-    row = db.execute(
-        """SELECT MAX(SequenceNo) FROM AQ_Telemetry JOIN AQ_Session USING(SessionID)
-           WHERE DeviceBoot=?""", (boot,)
-    ).fetchone()
-    return row[0] or 0
-
-
-def save_acknowledgement(db, boot, seq, now, packet, ack_seconds):
-    """Only accept a timely reply matching the stored command."""
-    # Insert an acknowledgement only when it matches a recent command.
-    db.execute(
-        """INSERT INTO AQ_Acknowledgement
-           (ReadingID, LEDCode, FanOn, AcknowledgedAt)
-           SELECT t.ReadingID, d.LEDCode, t.CommandPWM > 0, ?
-           FROM AQ_Telemetry t JOIN AQ_Session s USING(SessionID)
-           JOIN AQ_Decision d USING(DecisionID)
-           WHERE s.DeviceBoot=? AND t.SequenceNo=? AND t.ReceivedAt>=?
-             AND d.LEDCode=? AND (t.CommandPWM > 0)=? AND t.CommandPWM=?""",
-        (now, boot, seq, now - ack_seconds, packet["led"], packet["fan"], packet["pwm"]),
-    )
+def save_reading(db, received, row):
+    """Use the next free microsecond if two receipts have the same UTC time."""
+    if received.utcoffset() is None:
+        raise ValueError("Receipt timestamp must include a timezone")
+    received = received.astimezone(timezone.utc)
+    while True:
+        stamp = received.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        result = db.execute("""
+            INSERT INTO AQ_Telemetry
+            (ReceivedAt, VehicleCount, PM25, Temperature, Humidity, ForecastPM25,
+             PMSlope, AssessmentID, AssessmentEvidence, DecisionID, PWMIssuer)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ReceivedAt) DO NOTHING
+        """, (stamp, row["cars"], row["pm25"], row["temperature"], row["humidity"],
+              row["forecast"], row["slope"], ASSESSMENT_IDS[row["mode"]], row["reason"],
+              DECISION_IDS[row["led"], row["command_pwm"]], row["issuer"]))
+        if result.rowcount:
+            return stamp
+        received += timedelta(microseconds=1)
 
 
 def records(db, limit):
-    """Newest readings first, with only the latest matching reply per reading."""
-    # Join readings with their decisions and newest acknowledgement.
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
-
     cursor.execute("""
-        SELECT EntryCount AS "in", ExitCount AS "out", PM25 AS pm25,
-               Temperature AS temperature, Humidity AS humidity,
-               EntryBlocked AS entry_blocked, ExitBlocked AS exit_blocked,
-               AirQualityMode AS mode, d.LEDCode AS led,
-               Reason AS reason, ActionRecommendation AS pic, QualityNote AS quality,
-               d.FanOn AS auto_fan, AutoPWM AS auto_pwm, CommandPWM AS pwm, ManualPWM AS manual_pwm, PMSlope AS slope, ForecastPM25 AS forecast,
-               ReceivedAt AS ts, VehicleCount AS cars,
-               a.LEDCode AS ack_led, a.FanOn AS ack_fan, a.AcknowledgedAt AS ack_at
-        FROM AQ_Telemetry t JOIN AQ_Decision d USING(DecisionID)
-        LEFT JOIN AQ_Acknowledgement a ON a.AcknowledgementID = (
-            SELECT MAX(AcknowledgementID) FROM AQ_Acknowledgement
-            WHERE ReadingID=t.ReadingID
-        )
-        ORDER BY t.ReadingID DESC LIMIT ?
+        SELECT ReceivedAt AS received_at, VehicleCount AS cars, PM25 AS pm25,
+               Temperature AS temperature, Humidity AS humidity, ForecastPM25 AS forecast,
+               PMSlope AS slope, AirQualityAssessment AS mode, AssessmentEvidence AS reason,
+               LEDCode AS led, PWMValue AS pwm, PWMIssuer AS issuer
+        FROM AQ_Telemetry JOIN AQ_Assessment USING(AssessmentID)
+        JOIN AQ_Decision USING(DecisionID)
+        ORDER BY ReceivedAt DESC LIMIT ?
     """, (limit,))
-    rows = []
-    for record in cursor:
-        row = dict(record)
-        row["auto_fan"] = bool(row["auto_fan"])
-        row["fan"] = row["auto_fan"] if row["pwm"] is None else row["pwm"] > 0
-        led, fan, at = row.pop("ack_led"), row.pop("ack_fan"), row.pop("ack_at")
-        row["ack"] = None if at is None else dict(led=led, fan=bool(fan), at=at)
-        if row["ack"] is not None and row["pwm"] is not None:
-            row["ack"]["pwm"] = row["pwm"]
-        rows.append(row)
-    return rows
+    return [dict(row) for row in cursor]
+
+
+if __name__ == "__main__":
+    with sqlite3.connect(DATABASE) as connection:
+        initialize(connection)
+    print(f"{DATABASE} ready with {len(ASSESSMENTS)} assessments and {len(COMMANDS)} commands.")

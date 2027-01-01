@@ -2,7 +2,7 @@
 
 from collections import deque
 
-from util.settings import CLIMATE, CLEAR_SECONDS, HIGH_HUMIDITY, OUTPUTS, PM25, TRAFFIC, TREND
+from constants.BackendConstants import ASSESSMENTS, CLIMATE, CLEAR_SECONDS, HIGH_HUMIDITY, OUTPUTS, PM25, TRAFFIC, TREND
 
 
 def build_ventilation_command(state):
@@ -37,12 +37,12 @@ def _pm_decision(
     moderate, severe = PM25["moderate"], PM25["severe"]
     if pm is None:
         return build_air_quality_decision(
-            "unavailable", "Unavailable", "Waiting for PM data",
+            "unavailable", "unavailable", "Waiting for PM data",
             "Check the sensor and power supply.", notes,
         )
     if pm > severe:
         return build_air_quality_decision(
-            "severe", "Unhealthy", f"PM above {severe}",
+            "severe", "severe", f"PM above {severe}",
             "Warn drivers and request a tunnel assessment by the PIC.", notes,
         )
     if pm >= moderate:
@@ -53,8 +53,8 @@ def _pm_decision(
             humidity_note = f"{relation} {HIGH_HUMIDITY}%"
         return build_air_quality_decision(
             "moderate",
-            "Unhealthy for Sensitive Groups — high humidity"
-            if humid else "Unhealthy for Sensitive Groups",
+            "moderate_humid"
+            if humid else "moderate",
             f"PM from {moderate} to {severe} with RH {humidity_note}",
             "Monitor visibility and review the logged alert.", notes,
         )
@@ -62,10 +62,10 @@ def _pm_decision(
     pic = "Continue monitoring and check missing inputs." if notes else "Continue monitoring."
     if rising and forecast is not None and forecast >= moderate:
         return build_air_quality_decision(
-            "preventive", "Preventive — forecast",
+            "preventive", "forecast",
             f"Rising PM forecast reaches {moderate}.", pic, notes,
         )
-    return build_air_quality_decision("normal", "Normal / idle", f"PM below {moderate}.", pic, notes)
+    return build_air_quality_decision("normal", "normal", f"PM below {moderate}.", pic, notes)
 
 
 def determine_air_quality_decision(pm, rh, vehicle_count, forecast=None, rising=False, temperature=None):
@@ -86,7 +86,7 @@ def determine_air_quality_decision(pm, rh, vehicle_count, forecast=None, rising=
         d["pwm"] = max(d["pwm"], traffic)
         d["reason"] += " — Traffic demand"
         if d["led"] == OUTPUTS["normal"]["code"]:
-            d.update(mode="Preventive — traffic", led=OUTPUTS["preventive"]["code"])
+            d.update(mode="traffic", led=OUTPUTS["preventive"]["code"])
 
     if temperature is None:
         d["quality"] = ("Temperature unavailable" if d["quality"] == "Inputs available"
@@ -95,16 +95,16 @@ def determine_air_quality_decision(pm, rh, vehicle_count, forecast=None, rising=
         d["pwm"] = max(d["pwm"], medium if temperature >= CLIMATE["hot_c"] else low)
         d["reason"] += " — Elevated temperature"
         if pm < PM25["moderate"]:
-            d.update(mode="Elevated temperature", led=OUTPUTS["moderate"]["code"])
+            d.update(mode="warm", led=OUTPUTS["moderate"]["code"])
 
     if (temperature is not None and temperature >= CLIMATE["alert_c"]
             and rh is not None and rh <= CLIMATE["dry_percent"]):
-        d.update(led=OUTPUTS["anomaly"]["code"], mode=d["mode"] + " — Hot and dry",
+        d.update(led=OUTPUTS["anomaly"]["code"], mode=d["mode"] + "_dry",
                  reason=d["reason"] + " — Low humidity", pic="Request an environmental assessment. " + d["pic"])
     elif rh is not None and rh > HIGH_HUMIDITY and pm <= PM25["severe"]:
         d["led"] = OUTPUTS["humid"]["code"]
         if pm < PM25["moderate"]:
-            d.update(mode="High humidity", reason=d["reason"] + " — High humidity")
+            d.update(mode="humid", reason=d["reason"] + " — High humidity")
     d["fan"] = d["pwm"] > 0
     return d
 
@@ -166,10 +166,11 @@ class Controller:
             reason = self._determine_recovery_reason(t, pm, cars)
             if reason:
                 humid = decision["led"] == OUTPUTS["humid"]["code"]
-                decision.update(build_ventilation_command("preventive"), mode="Recovery", reason=reason)
+                decision.update(build_ventilation_command("preventive"), mode="recovery", reason=reason)
                 if humid:
-                    decision.update(led=OUTPUTS["humid"]["code"], mode="Recovery — high humidity")
+                    decision.update(led=OUTPUTS["humid"]["code"], mode="recovery_humid")
         self.requested = decision["fan"]
+        decision["mode"] = ASSESSMENTS[decision["mode"]]
         return dict(
             decision,
             slope=None if slope is None else round(slope * 60, 2),

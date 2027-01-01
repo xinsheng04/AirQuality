@@ -12,20 +12,24 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import paho.mqtt.client as mqtt
+from collections import OrderedDict
+from datetime import datetime, timezone
 
 import storage
 from control import Controller
-from util.settings import DASHBOARD, PUBLIC_SETTINGS, SENSORS, SERVER, TELEMETRY
+from constants.BackendConstants import DASHBOARD, PWM_LEVELS, SENSORS, SERVER, TELEMETRY
 
 base = TELEMETRY["topic_prefix"]
 PROTOCOL = TELEMETRY["protocol"]
 client = None
 lock = threading.Lock()
-db = sqlite3.connect("airquality_live.db", check_same_thread=False)
+db = sqlite3.connect(storage.DATABASE, check_same_thread=False)
 storage.initialize(db)
 engine = Controller()
 session = None
+sequences = OrderedDict()
+recent = OrderedDict()  # Keys are UTC timestamps, values are live dashboard fields.
+pending = {}  # (boot, sequence) -> (timestamp, expiry, LED, PWM)
 manual_pwm = None  # Shared by dashboards until Auto or a service restart.
 
 
@@ -64,15 +68,24 @@ def receive(client, userdata, message):
         boot, seq = packet["boot"], packet["seq"]
         if not re.fullmatch("[0-9a-f]{16}", boot) or type(seq) is not int or not 0 < seq < 2**32:
             return
-        now = int(time.time())
+        received = datetime.now(timezone.utc)
+        now = received.timestamp()
         with lock, db:
+            for key, (_, deadline, _, _) in list(pending.items()):
+                if now > deadline:
+                    del pending[key]
             if message.topic == base + "state":
-                if isinstance(packet.get("led"), str) and type(packet.get("fan")) is bool and type(packet.get("pwm")) is int:
-                    storage.save_acknowledgement(db, boot, seq, now, packet, TELEMETRY["ack_seconds"])
+                expected = pending.get((boot, seq))
+                if expected:
+                    stamp, _, led, duty = expected
+                    if (stamp in recent and packet.get("led") == led
+                            and type(packet.get("pwm")) is int and packet["pwm"] == duty
+                            and packet.get("fan") is (duty > 0)):
+                        recent[stamp]["ack"] = dict(led=led, pwm=duty, fan=duty > 0, at=now)
                 return
-            if message.topic != base + "telemetry" or not valid_telemetry(packet, now):
+            if message.topic != base + "telemetry" or not valid_telemetry(packet, int(now)):
                 return
-            if seq <= storage.last_sequence(db, boot):
+            if seq <= sequences.get(boot, 0):
                 return
             if boot != session:
                 session, engine = boot, Controller()
@@ -85,10 +98,21 @@ def receive(client, userdata, message):
                 packet["epoch"], packet["pm25"], cars, uncertain, packet["humidity"], packet["temperature"]
             )
             # Only the outgoing fan duty changes. The controller keeps its own history.
-            duty = result["pwm"] if manual_pwm is None or packet["pm25"] is None else manual_pwm
+            override = manual_pwm is not None and packet["pm25"] is not None
+            duty = manual_pwm if override else result["pwm"]
             row = {**packet, **result, "cars": None if uncertain else cars,
-                   "command_pwm": duty, "manual_pwm": manual_pwm}
-            storage.save_reading(db, boot, seq, now, row)
+                   "command_pwm": duty, "issuer": "MANUAL" if override else "AUTO"}
+            stamp = storage.save_reading(db, received, row)
+            sequences[boot] = seq
+            sequences.move_to_end(boot)
+            if len(sequences) > 16:
+                sequences.popitem(last=False)
+            recent[stamp] = {k: row[k] for k in
+                             ("in", "out", "entry_blocked", "exit_blocked", "quality", "pic")}
+            recent[stamp].update(auto_pwm=result["pwm"], manual_pwm=manual_pwm, ack=None)
+            if len(recent) > DASHBOARD["history_rows"]:
+                recent.popitem(last=False)
+            pending[boot, seq] = (stamp, now + TELEMETRY["ack_seconds"], result["led"], duty)
             command = f"{boot}:{seq}:M{PROTOCOL}:{result['led']}:{duty}"
             client.publish(base + "command", command)
     except (ValueError, TypeError, KeyError, OverflowError):
@@ -98,7 +122,14 @@ def receive(client, userdata, message):
 def records(limit):
     # Read the latest dashboard rows under the database lock.
     with lock:
-        return storage.records(db, limit)
+        rows = storage.records(db, limit)
+        for row in rows:
+            stamp = row["received_at"]
+            row["ts"] = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            row["fan"] = row["pwm"] > 0
+            row["live_sample"] = stamp in recent
+            row.update(recent.get(stamp, {}))
+        return rows
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -116,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 128:
                 raise ValueError
             duty = json.loads(self.rfile.read(size))["pwm"]
-            if duty is not None and (type(duty) is not int or not 0 <= duty <= 255):
+            if duty is not None and (type(duty) is not int or duty not in PWM_LEVELS):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             return self.send_error(400)
@@ -134,19 +165,18 @@ class Handler(BaseHTTPRequestHandler):
                      now=int(time.time()), rows=records(DASHBOARD["history_rows"]))
             ).encode()
             content_type = "application/json"
-        elif path == "/constants.json":
-            data = json.dumps(PUBLIC_SETTINGS).encode()
-            content_type = "application/json"
+        elif path == "/DashboardConstants.js":
+            data = (Path(__file__).parent / "constants" / "DashboardConstants.js").read_bytes()
+            content_type = "text/javascript; charset=utf-8"
         elif path == "/recent.csv":
-            rows = records(DASHBOARD["export_rows"])
+            with lock:
+                rows = storage.records(db, DASHBOARD["export_rows"])
             csv_buffer = io.StringIO()
-            if rows:
-                fields = list(dict.fromkeys(key for row in rows for key in row))
-                writer = csv.DictWriter(csv_buffer, fieldnames=fields)
-                writer.writeheader()
-                for row in reversed(rows):
-                    row["ack"] = json.dumps(row["ack"])
-                    writer.writerow(row)
+            writer = csv.DictWriter(csv_buffer, fieldnames=[
+                "received_at", "cars", "pm25", "temperature", "humidity", "forecast",
+                "slope", "mode", "reason", "led", "pwm", "issuer"])
+            writer.writeheader()
+            writer.writerows(reversed(rows))
             data = csv_buffer.getvalue().encode()
             content_type = "text/csv"
         elif path in ("/", "/style.css", "/script.js"):
@@ -173,6 +203,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     # Start MQTT processing when credentials are configured, then serve HTTP.
     if os.environ.get("MQTT_PASSWORD"):
+        import paho.mqtt.client as mqtt
         client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2, client_id="preventive-cloud"
         )

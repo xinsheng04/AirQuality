@@ -7,7 +7,7 @@
 #include <atomic>
 #include <time.h>
 #include "secrets.h"
-#include "../constants/constants.h"
+#include "../constants/FirmwareConstants.h"
 
 DHT climate(DHT_PIN, DHT11);
 const int lamps[] = {RED_PIN, YELLOW_PIN, GREEN_PIN};

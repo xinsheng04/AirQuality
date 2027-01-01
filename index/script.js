@@ -7,8 +7,7 @@ const percent = pwm => pwm == null ? '—' : Math.round(pwm * 100 / 255) + '%';
 const fanState = row => row?.pwm != null ? percent(row.pwm) : row?.fan == null ? 'NULL' : row.fan ? 'ON' : 'OFF';
 // Format a gate sensor state for display.
 const gateState = value => value == null ? 'NULL' : value ? 'Busy' : 'Clear';
-const bootstrapTimeoutMs = 5000;
-let settings;
+
 
 function element(tag, text) {
   // Create a text-safe DOM element for dashboard values.
@@ -55,7 +54,7 @@ function renderLog(rows) {
   dashboard('log').replaceChildren(...rows.slice(0, settings.log_rows).map(row => {
     const tr = document.createElement('tr');
     const values = [localTime(row), row.pm25, row.forecast, row.cars, row.mode,
-                    percent(row.auto_pwm), (row.manual_pwm == null ? 'Auto ' : 'Manual ') + fanState(row), fanState(row.ack)];
+                    percent(row.auto_pwm), (row.issuer === 'MANUAL' ? 'Manual ' : 'Auto ') + fanState(row), row.ack ? fanState(row.ack) : '—'];
     tr.append(...values.map(value => element('td', value)));
     return tr;
   }));
@@ -107,6 +106,12 @@ function clearTelemetry(message) {
   dashboard('legend').textContent = 'Waiting for measurements';
 }
 
+for (const pwm of settings.pwm_levels) {
+  const button = element('button', pwm === 0 ? 'Off' : percent(pwm));
+  button.dataset.duty = String(pwm);
+  button.disabled = true;
+  document.querySelector('.fan-actions').append(button);
+}
 const buttons = [...document.querySelectorAll('[data-duty]')];
 let saving = false;
 let revision = 0;
@@ -150,7 +155,7 @@ for (const button of buttons) button.onclick = async () => {
 function render({ broker, now, rows, manual_pwm }) {
   // Update status, details, history, and chart from the API response.
   const row = rows[0];
-  const live = Boolean(broker && row && row.fan != null && now - row.ts < settings.stale_seconds);
+  const live = Boolean(broker && row && row.live_sample && row.fan != null && now - row.ts < settings.stale_seconds);
   showFan(manual_pwm, row, live);
   const status = dashboard('status');
   status.classList.toggle('live', live);
@@ -172,15 +177,14 @@ function render({ broker, now, rows, manual_pwm }) {
 
 async function fetchJson(path) {
   // Fetch one JSON endpoint with the configured timeout.
-  const response = await fetch(path, { signal: AbortSignal.timeout(settings?.timeout_ms ?? bootstrapTimeoutMs) });
+  const response = await fetch(path, { signal: AbortSignal.timeout(settings.timeout_ms) });
   if (!response.ok) throw new Error(response.statusText);
   return response.json();
 }
 
 async function update() {
-  // Refresh settings and telemetry, then schedule the next poll.
+  // Refresh telemetry, then schedule the next poll.
   try {
-    settings ??= await fetchJson('./constants.json');
     const before = revision;
     const data = await fetchJson('./api');
     if (!saving && before === revision) render(data);
@@ -191,7 +195,7 @@ async function update() {
     dashboard('fan-mode').textContent = 'Control unavailable';
     dashboard('fan-note').textContent = '';
   } finally {
-    setTimeout(update, settings?.poll_ms ?? bootstrapTimeoutMs);
+    setTimeout(update, settings.poll_ms);
   }
 }
 
