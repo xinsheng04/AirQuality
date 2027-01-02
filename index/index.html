@@ -5,15 +5,18 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Tunnel 01 - Air quality and ventilation</title>
   <link rel="stylesheet" href="style.css">
+  <script defer src="DashboardConstants.js"></script>
   <script defer src="script.js"></script>
 </head>
 <body>
+  <!-- Show connection status and provide the CSV export link. -->
   <header>
     <b>Tunnel 01</b>
     <span>Air quality &amp; ventilation</span>
     <span id="status" role="status">Connecting…</span>
     <a href="./recent.csv">Export recent CSV</a>
   </header>
+  <!-- Present current ventilation status, measurements, and trend history. -->
   <main>
     <div class="overview">
       <aside>
@@ -29,20 +32,28 @@
         <small id="legend">Waiting for measurements</small>
       </section>
     </div>
+    <section class="fan-panel" aria-label="Fan control">
+      <div><h2>Fan control</h2><span id="fan-mode" role="status">Connecting…</span></div>
+      <div class="fan-actions" role="group" aria-label="Select fan duty">
+        <button data-duty="auto" disabled>Auto</button>
+      </div>
+      <small id="fan-note" role="status"></small>
+    </section>
     <section id="cards" aria-label="Tunnel readings"></section>
     <section class="history">
       <h2>Decisions and acknowledgements</h2>
       <div class="scroll">
         <table>
           <thead><tr>
-            <th>Local time</th><th>Current PM2.5</th><th>Predicted PM2.5 (30s)</th><th>Tunnel Occupancy</th>
-            <th>Mode</th><th>Fan Command</th><th>Fan Relay Status</th>
+            <th>Local time</th><th>Current PM2.5</th><th id="forecast-header">Predicted PM2.5</th><th>Tunnel Occupancy</th>
+            <th>Air quality assessment</th><th>Suggested Fan Speed</th><th>Applied Fan Command</th>
           </tr></thead>
           <tbody id="log"></tbody>
         </table>
       </div>
     </section>
   </main>
+  <!-- Clarify the limits of command acknowledgements and particle readings. -->
   <footer>Acknowledgement confirms command acceptance, not fan rotation. Particle readings cannot identify the source or establish safe entry.</footer>
 </body>
 </html>

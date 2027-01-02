@@ -1,5 +1,120 @@
 # CPC357 Project - Group Q
 
+The ESP32 sends sensor readings over MQTT. The Python controller running in the cloud
+chooses one output, the server records it in SQLite and publishes the command, and the
+ESP32 acknowledges the output write. The dashboard shows both the command
+and the latest matching acknowledgement, not measured fan rotation.
+
+## Configuration
+
+Each runtime has its own editable constants file.
+
+| Runtime | File | Apply changes |
+|---|---|---|
+| Python | [BackendConstants.py](constants/BackendConstants.py) | Restart the backend |
+| ESP32 | [FirmwareConstants.h](constants/FirmwareConstants.h) | Compile and upload the sketch |
+| Browser | [DashboardConstants.js](constants/DashboardConstants.js) | Reload the dashboard |
+
+Keep the dashboard settings as a JSON-compatible JavaScript object and firmware
+constants as literal declarations, one per line. From the project root run
+`python3 -m util.checks pre` before deploying. It checks shared settings and
+controller behaviour. The installer runs it automatically, then runs
+`python3 -m util.checks post` after startup to verify the local API and JS file.
+The checks compare files in the archive. They cannot inspect the flashed ESP32
+or the broker's active permissions. If the prefix changes, update live.acl and
+the installed Mosquitto ACL. Keep credentials in local secrets.h and .mqtt.env.
+
+### Ventilation rules
+
+The controller fits an exponentially weighted line to the last 60 seconds of
+PM2.5 history. It requires at least six readings spanning 25 seconds. The
+weight of each reading is 2 raised to the power of (−age in seconds / 2.5).
+The latest reading has weight 1. At 3, 6 and 12 seconds old the relative
+weights are about 0.435, 0.189 and 0.036. PM_HALF_LIFE_SECONDS in control.py
+controls this response. This is a prototype setting chosen using simulated
+scenarios. A shorter half-life increases sensitivity to noise.
+
+The forecast starts at the latest reading and projects the slope 30 seconds
+ahead. The controller limits the slope to the direction and magnitude of
+the latest interval. Equal consecutive readings give a flat projection.
+A nonmonotonic four-sample wobble spanning at most 2 µg/m³ also gives a flat
+projection. The dashboard reports this final slope per minute. A steep
+decline can project to the zero floor while measured pollution remains high.
+Only measured PM2.5 can start recovery. A rising forecast can still increase
+fan demand. Missing readings and gaps over 12 seconds restart trend warm-up.
+
+The highest applicable demand wins. These are configurable tabletop demo values.
+
+| Input | Automatic fan demand |
+|---|---|
+| Current PM2.5 or rising forecast from 50 through 150 µg/m³ | 70% |
+| Current PM2.5 or rising forecast above 150 µg/m³ | 100% |
+| 3–4, 5–7, or at least 8 vehicles | 40%, 70%, or 100% respectively |
+| Temperature ≥34°C or ≥38°C | 40% or 70% respectively |
+| After measured PM2.5 reaches ≥50 µg/m³ | Minimum 40% until measured PM2.5 stays strictly below 50 µg/m³ for 20 seconds |
+| Missing PM | Off, lamps off, trend reset, including in manual mode |
+
+The prototype estimates tunnel occupancy from cumulative entries minus exits.
+It uses this count as a proxy for congestion. A more detailed model could combine
+entry and exit rates (vehicles per minute) with speed or travel time to distinguish
+slow queues from busy, free-flowing traffic. The demo uses occupancy alone so
+the audience can reproduce each threshold with a few vehicle passes.
+
+Forecast, traffic and temperature demands drop as soon as their conditions clear.
+They cannot trigger recovery or interrupt the measured PM2.5 timer. Missing PM
+or a sampling gap over 12 seconds restarts the timer if recovery is pending.
+The first measured value below 50 starts the timer, including values from 41 to 49.
+A reading of 50 or higher resets the timer. The next sample at or after 20 seconds
+ends recovery. At three-second intervals this normally takes 21 seconds.
+The dashboard shows elapsed time in the decision reason. The 40% value refers to fan duty.
+A new ESP32 session resets the controller.
+
+Negative occupancy is excluded. Missing temperature or RH disables rules requiring it.
+The LEDs remain automatic. Red blinks at ≥40°C with RH ≤35% as an environmental
+alert only. Otherwise severe measured PM gives steady red, RH >80% gives blinking
+yellow, moderate measured PM or warmth gives yellow, and preventive ventilation
+or recovery gives blinking green. Idle is green. This is not a fire detector.
+Test motor startup at 40% on your own hardware. Duty cycle does not measure RPM.
+
+### Dashboard fan control
+
+Select Off, 40%, 70% or 100% to override fan duty on the next valid telemetry
+cycle (normally 3 seconds). Auto returns to the current controller recommendation.
+The last selection is shared across browsers, survives page closure and ESP32
+reconnects, and resets to Auto on backend restart. The controller keeps forecasting
+and updating recovery during manual operation. Manual Off can suppress even a
+severe automatic demand. Keep this prototype behind the private SSH tunnel.
+The device clears outputs on connection loss or stale commands (15 seconds).
+The selection resumes when valid data returns.
+
+The backend accepts only 0, 102, 179 or 255 and null for Auto. A missing PM
+measurement forces X/0 with issuer AUTO even if a manual setting is selected.
+The API keeps recent automatic recommendations and matching acknowledgements
+in memory. The CSV contains persistent history only.
+
+### Hardware and troubleshooting
+
+Start with the tunnel empty and both IR gates clear. Occupancy is entries minus
+exits. Gate blockage is reported as a sensor status; only more exits than
+entries makes the occupancy unavailable to the controller. Clear the tunnel
+and press EN to reset.
+
+| Device | Breadboard connection (GPIO numbers in `device.pins`) |
+|---|---|
+| Entry / exit HW-201 | J17 / J16, active LOW |
+| DHT11 / Plantower TXD | J13 / J14; leave the ESP32 PM UART TX unconnected |
+| L298N fan enable | A14 to ENA, PWM with ENA jumper removed |
+| Red / yellow / green LEDs | A12 / A17 / A18 |
+
+For missing PM readings, check warm-up time and the Plantower UART connection.
+For missing acknowledgements, compare `boot` and `seq` in Serial Monitor.
+Under the configured prefix, the device publishes `telemetry`, receives
+`command` (`boot:seq:M4:led:pwm`) and publishes `state`. The final field
+is an independent decimal PWM duty from 0 to 255. Update both ends together.
+
+The dashboard loads /DashboardConstants.js before /script.js. The /api endpoint
+returns the newest readings first. /recent.csv exports oldest first.
+
 ## Installation, Setup and Execution Guide
 ### Important: TunnelAirQuality/secrets.h
 The file above is not included in the gitHub repository as it includes sensitive information. Before executing any of the steps below, first create the file above, with the following structure:
@@ -39,34 +154,24 @@ This is for first time firmware installation and VM initialization. Visit https:
 Start the VM. Open its SSH terminal, upload the project files via the upload function, then run:
 
 ```bash
-cd ~/AirQuality
-bash install.sh
-```
-
-The installer will run the controller tests, create a Python virtual environment, installs the MQTT dependency, configure the Mosquitto ACL and credentials, register `airquality.service`, and start the backend on port `8000`.
-
-Upload the `TunnelAirQuality.ino` file to the NodeMCU controller via Arduino IDE (refer section 3).
-
-### 2. Firmware update
-If the firmware has been setup previously, but needs to be updated, do the following:
-1. Start the `air-quality-processing` VM and open its SSH terminal.
-2. Run
-```bash
-rm AirQuality.zip
-```
-to remove the old installation.
-3. Upload the new firmware and run:
-
-```bash
 cd ~
-stage=$(mktemp -d)
-python3 -m zipfile -e 'AirQuality.zip' "$stage"
-bash "$stage/AirQuality/update.sh"
+python3 -m zipfile -e AirQuality.zip .
+cd ~/AirQuality
+bash util/install.sh
 ```
 
-The update script tests the application, backs up the existing files, replaces the backend and dashboard files, restarts the service, and verifies port `8000`.
+The installer runs offline checks, installs Paho MQTT into a virtual environment,
+creates and validates airquality_utc.db, then configures and starts airquality.service.
+The VM needs an existing Mosquitto setup for live data. Supply its backend password
+when prompted. Keep secrets.h locally for Arduino builds.
 
-4. Reupload the `TunnelAirQuality.ino` file to the NodeMCU if needed (refer section 3).
+### 2. Reinstalling from a ZIP
+
+Upload the new archive and repeat the commands in section 1. Reload the dashboard
+after the service restarts. Extract into an empty project directory for a clean
+development install. Extracting over an existing folder leaves extra files there.
+The installer creates the SQLite tables and populates the lookups on first use.
+A normal service restart keeps recorded measurements.
 
 ### 3. Uploading / reuploading the ESP32 firmware
 
@@ -90,94 +195,60 @@ Keep the command running, then open **Web Preview** on port `8080`.
 
 3. Upload the ESP32 firmware to the NodeMCU (refer to section 3)
 
-## Database Data Dictionary
+## Database data dictionary
 
-The SQLite database (`airquality_live.db`) stores one telemetry row per accepted reading.
-Each reading belongs to one ESP32 session, references one reusable decision, and can have zero or more acknowledgements.
-
-All columns are required unless marked **nullable**.
-Timestamps are Unix seconds recorded by the server. 
-A missing value (`NULL`) is distinct from zero.
-
-### AQ_Session
-
-| Column | SQLite type | Description |
-|---|---|---|
-| SessionID | INTEGER | PK. Identifies one ESP32 startup. |
-| DeviceBoot | TEXT | Unique 16-character hexadecimal identifier sent by the ESP32. |
-| FirstReceivedAt | INTEGER | Time the server received the first accepted reading for this session, not the device boot time. |
+SQLite stores one row per accepted measurement in `airquality_utc.db`.
+Run `python3 -m storage` from the project root to initialise or verify it.
 
 ### AQ_Telemetry
 
-The pair `(SessionID, SequenceNo)` is unique because the device restarts its sequence after each boot.
-
-| Column | SQLite type | Description |
+| Column | SQLite type | Meaning |
 |---|---|---|
-| ReadingID | INTEGER | PK. Identifies a reading in server insertion order. |
-| SessionID | INTEGER | FK → `AQ_Session.SessionID`. |
-| SequenceNo | INTEGER | Device-assigned reading number within the session. |
-| ReceivedAt | INTEGER | Time the server received the reading. |
-| EntryCount | INTEGER | Cumulative vehicle entries detected by IR1 since startup. |
-| ExitCount | INTEGER | Cumulative vehicle exits detected by IR2 since startup. |
-| VehicleCount | INTEGER | Estimated vehicles inside: entry count minus exit count. **Nullable** if the count is unreliable or negative. |
-| EntryBlocked | INTEGER | Entry sensor at sampling time: 0 = clear, 1 = blocked. |
-| ExitBlocked | INTEGER | Exit sensor at sampling time: 0 = clear, 1 = blocked. |
-| PM25 | REAL | Measured PM2.5 concentration (µg/m³). **Nullable** if unavailable. |
-| Temperature | REAL | Air temperature (°C). **Nullable** if unavailable. |
-| Humidity | REAL | Relative humidity (%). **Nullable** if unavailable. |
-| ForecastPM25 | REAL | Predicted PM2.5 concentration 30 seconds ahead (µg/m³). **Nullable** without a valid trend. |
-| PMSlope | REAL | Estimated PM2.5 change per minute (µg/m³/min). **Nullable** without enough recent samples. |
-| DecisionID | INTEGER | FK → `AQ_Decision.DecisionID`. |
-| QualityNote | TEXT | Describes input availability, including missing humidity or an excluded vehicle count. |
+| ReceivedAt | TEXT PK | Server receipt time in UTC, e.g. 2027-01-01T03:30:03.482197Z. Ties advance by one microsecond until unique. |
+| VehicleCount | INTEGER | Entries minus exits, NULL when negative. |
+| PM25 | REAL | Particulate concentration in µg/m³. |
+| Temperature | REAL | Air temperature in °C. |
+| Humidity | REAL | Relative humidity in percent. |
+| ForecastPM25 | REAL | Forecast in µg/m³ at the configured horizon. |
+| PMSlope | REAL | PM2.5 trend in µg/m³/min. |
+| AssessmentID | INTEGER FK | References AQ_Assessment. |
+| AssessmentEvidence | TEXT | Explanation produced for this reading. |
+| DecisionID | INTEGER FK | References AQ_Decision for the selected actuator command. |
+| PWMIssuer | TEXT | AUTO or MANUAL according to the applied PWM source. |
+
+Sensor measurements and trend values are NULL when unavailable. The dashboard
+displays local time. CSV uses the UTC key and expands both lookup references.
+The CSV fields mode, reason and issuer correspond to AirQualityAssessment,
+AssessmentEvidence and PWMIssuer.
+
+### AQ_Assessment
+
+AssessmentID (INTEGER primary key) identifies one unique AirQualityAssessment
+(TEXT). The 14 entries match the controller labels in BackendConstants.ASSESSMENTS.
 
 ### AQ_Decision
 
-Readings share a decision when all five non-key values match.
+DecisionID (INTEGER primary key) identifies a unique pair of LEDCode (TEXT)
+and PWMValue (INTEGER). ID 1 is X/0. IDs 2–25 cover G, g, Y, y, R, r in that
+order, each with PWM 0, 102, 179 and 255. Lowercase indicates blinking.
+Keep IDs stable when changing lookups. The issuer belongs to each reading.
 
-| Column | SQLite type | Description |
-|---|---|---|
-| DecisionID | INTEGER | PK. Identifies a reusable controller decision. |
-| AirQualityMode | TEXT | Controller classification, such as normal, preventive, moderate, severe, recovery or unavailable. |
-| LEDCode | TEXT | Commanded LED: `G` = green, `g` = blinking green, `Y` = yellow, `R` = red, `X` = off. |
-| FanOn | INTEGER | Commanded relay state: 0 = off, 1 = on. |
-| Reason | TEXT | Explains why the controller selected the response. |
-| ActionRecommendation | TEXT | Suggested action for the person in charge. |
+### Runtime state
 
-### AQ_Acknowledgement
+Boot and sequence tracking, entry and exit counters, IR status, quality notes,
+operator advice, automatic PWM, manual selection and acknowledgements reset on
+backend restart. Recent live details are held for the dashboard history window.
+An acknowledgement confirms a software command only. The HTTP API checks the
+four supported PWM levels. Firmware still parses the original 8-bit protocol.
 
-The server records each matching ESP32 reply received within 12 seconds of the reading.
-The dashboard and CSV show only the latest reply. A reply confirms the software command, not physical operation.
+## Project map
 
-| Column | SQLite type | Description |
-|---|---|---|
-| AcknowledgementID | INTEGER | PK. Identifies a reply in server insertion order. |
-| ReadingID | INTEGER | FK → `AQ_Telemetry.ReadingID`. Identifies the reading that triggered the command. |
-| LEDCode | TEXT | LED code confirmed by the ESP32, using the same codes as `AQ_Decision.LEDCode`. |
-| FanOn | INTEGER | Relay state confirmed by the ESP32: 0 = off, 1 = on. |
-| AcknowledgedAt | INTEGER | Time the server received the matching reply. |
-
-## File Logic
-
-- **`TunnelAirQuality/TunnelAirQuality.ino`** — ESP32 firmware that reads the air-quality and traffic sensors, counts incoming and outgoing vehicles, connects to Wi-Fi and MQTT, and applies actuator commands from the backend.
-
-- **`TunnelAirQuality/secrets.h`** — Stores the Wi-Fi credentials, MQTT broker address, authentication credentials, and TLS certificate used for secure ESP32-to-server communication.
-
-- **`control.py`** — Implements air-quality classification, linear-regression prediction of PM2.5 30 seconds ahead, preventive and reactive ventilation decisions, LED behaviour, and recovery/hysteresis logic.
-
-- **`storage.py`** — Creates the SQLite tables and converts legacy JSON readings on first startup. Each `AQ_Telemetry` row references an `AQ_Session` (ESP32 boot) and a reusable `AQ_Decision`. All matching replies go into `AQ_Acknowledgement`; the dashboard and CSV show only the latest per reading. Back up `airquality_live.db` before a manual upgrade. Deploy both `server.py` and `storage.py` together.
-
-- **`server.py`** — Runs the cloud backend. It receives and validates MQTT telemetry, calculates vehicle occupancy, calls the ventilation controller, stores historical data in SQLite, sends actuator commands to the ESP32, and serves the dashboard and HTTP API.
-
-- **`index/index.html`** — Defines the dashboard structure, including live sensor values, vehicle occupancy, ventilation status, the PM2.5 chart, and the decision log.
-
-- **`index/style.css`** — Defines the dashboard colours, typography, component layout, and responsive styling.
-
-- **`index/script.js`** — Retrieves data from the backend, updates live dashboard values, and renders the chart and decision log.
-
-- **`demo.py`** — Runs predefined tests for PM2.5 classification, prediction behaviour, ventilation decisions, relay activation, and recovery logic without physical sensors.
-
-- **`live.acl`** — Defines MQTT publish and subscribe permissions for the ESP32 and backend on each MQTT topic.
-
-- **`install.sh`** — Performs the initial VM deployment: installs dependencies, configures MQTT access, creates the systemd service, starts the backend, and checks dashboard readiness.
-
-- **`update.sh`** — Updates an existing deployment by testing the code, backing up current files, replacing application files, restarting the backend service, and verifying the dashboard.
+| Responsibility | Files |
+|---|---|
+| Configuration | See the three runtime files above |
+| ESP32 firmware | [TunnelAirQuality.ino](./TunnelAirQuality/TunnelAirQuality.ino) |
+| Forecast and ventilation decisions | [control.py](./control.py) |
+| MQTT and HTTP | [server.py](./server.py), [live.acl](./live.acl) |
+| SQLite schema, lookup seeding and queries | [storage.py](./storage.py) |
+| Dashboard structure, styles and rendering | [index.html](./index/index.html), [style.css](./index/style.css), [script.js](./index/script.js) |
+| Deployment and checks | [install.sh](./util/install.sh), [checks.py](./util/checks.py) |

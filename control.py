@@ -1,219 +1,213 @@
-"""Turn the acquired measurements into an LED output and fan control.
-
-Live telemetry goes
-through Controller.step() first so it can use the recent PM2.5 trend.
-"""
+"""Select the LED and ventilation command for each reading."""
 
 from collections import deque
 
-# Concentrations are in µg/m³.
-# Threshold | PM2.5 status | Live LED       | Relay
-# ----------|--------------|----------------|--------
-# <50       | Normal       | Green          | OFF
-# <50       | Preventive   | Green blinking | ON
-# <50       | Recovery     | Green blinking | ON
-# 50-150    | Moderate     | Yellow         | ON
-# >150      | Severe       | Red            | ON
-# None      | Unavailable  | OFF            | OFF
+from constants.BackendConstants import ASSESSMENTS, CLIMATE, CLEAR_SECONDS, HIGH_HUMIDITY, OUTPUTS, PM25, TRAFFIC, TREND
 
-MODERATE_LIMIT = 50  # The moderate air quality status threshold starts here.
-SEVERE_LIMIT = 150  # The severe air quality status threshold starts here.
-HIGH_HUMIDITY_LIMIT = 80  # Humidity above 80% triggers an additional warning during moderate pollution.
 
-# The relay switches fully ON or OFF.
-START_CARS = 5  # Start early for five reliably counted vehicles.
-RELEASE_CARS = 3  # Require occupancy to fall before switching off.
-RELEASE_PM = 40  # PM2.5 recovery threshold in µg/m³.
-CLEAR_SECONDS = 20  # Require continuous recovery to avoid rapid switching.
+# Each half-life halves a sample's influence on the least-squares fit.
+PM_HALF_LIFE_SECONDS = 2.5
 
-# LED behavior constants
-# Live outputs are selected in step().
-LED_GREEN: str = "G"
-LED_YELLOW: str = "Y"
-LED_BLINKING_YELLOW: str = "y"
-LED_OFF: str = "X"
-LED_RED: str = "R"
-LED_BLINKING_GREEN: str = "g"
 
-def classify(
+def weighted_pm_slope(history):
+    """Exponentially weighted least-squares slope in µg/m³ per second."""
+    now, current = history[-1]
+    # Relative time and concentration keep the sums small even for Unix time.
+    points = [(ts - now, value - current, 2.0 ** ((ts - now) / PM_HALF_LIFE_SECONDS))
+              for ts, value in history]
+    weight = sum(w for _, _, w in points)
+    mean_t = sum(w * dt for dt, _, w in points) / weight
+    mean_pm = sum(w * delta for _, delta, w in points) / weight
+    variance = sum(w * (dt - mean_t)**2 for dt, _, w in points)
+    covariance = sum(w * (dt - mean_t) * (delta - mean_pm)
+                     for dt, delta, w in points)
+    return covariance / variance if variance else 0.0
+
+
+def build_ventilation_command(state):
+    # Translate an air-quality state into the LED and fan command.
+    output = OUTPUTS[state]
+    return {"pwm": output["pwm"], "led": output["code"], "fan": output["pwm"] > 0}
+
+
+def build_air_quality_decision(state, mode, reason, pic, quality_notes):
+    # Build the common response returned by the air-quality decision pipeline.
+    return dict(
+        **build_ventilation_command(state), mode=mode, reason=reason, pic=pic,
+        quality=" — ".join(quality_notes) or "Inputs available",
+    )
+
+
+def _pm_decision(
     pm: float | None,
     rh: float | None,
     vehicle_count: int | None,
     forecast: float | None = None,
-    pmTrendIsRising: bool = False
+    rising: bool = False,
 ) -> dict:
-    """Choose an LED response for PM reading.
-
-    - pm is measured PM2.5
-    - rh is relative humidity (%)
-    - vehicle_count is the estimated vehicle count derived by subtracting vehicles counted by IR sensor 2 from IR sensor 1. 
-        vehicle_count = IR1_count (entry) - IR2_count (exit)
-    - forecast is projected PM2.5 reading for the next 30 seconds
-    - pmTrendIsRising: indicates if the PM2.5 trend is rising
-    The prediction can start the relay in step().
-    """
-    notes = []  # Explain why a reading was excluded without hiding other measurements.
+    """Choose the requested output before applying the recovery delay."""
+    # Collect notes for readings that cannot be fully trusted.
+    notes = []
     if rh is None:
         notes.append("Humidity unavailable")
     if vehicle_count is None:
         notes.append("Vehicle count excluded")
 
-    def build_dashboard_record(mode, led, reason, pic):
-        """Build a dashboard record and board command.
-
-        - mode: identifies the current air quality classification
-        - reason: explains the selected classification.
-        - led: specifies which LED should illuminate and whether it should blink.
-        - pic: recommends an action for the person in charge
-        """
-        return dict(
-            mode=mode,
-            led=led,
-            reason=reason,
-            pic=pic,
-            quality=" · ".join(notes) or "Inputs available",
-        )
-
-    # Missing data should be indicated on the dashboard, but it cannot be used to make a decision.
-    # Switch off all LEDs in that case
+    moderate, severe = PM25["moderate"], PM25["severe"]
     if pm is None:
-        return build_dashboard_record(
-            "Unavailable",
-            LED_OFF,
-            "Waiting for PM data",
-            "Check the sensor and power supply.",
+        return build_air_quality_decision(
+            "unavailable", "unavailable", "Waiting for PM data",
+            "Check the sensor and power supply.", notes,
         )
-    if pm > SEVERE_LIMIT:
-        return build_dashboard_record(
-            "Severe PM2.5",
-            LED_BLINKING_YELLOW,
-            "PM above 150",
-            "Warn drivers and request a tunnel assessment by the PIC.",
+    if pm > severe:
+        return build_air_quality_decision(
+            "severe", "severe", f"PM above {severe}",
+            "Warn drivers and request a tunnel assessment by the PIC.", notes,
         )
-    if pm >= MODERATE_LIMIT:
-        # High humidity adds context. It cannot establish the cause of the particles.
-        mode = (
-            "Moderate PM · high humidity"
-            if rh is not None and rh > HIGH_HUMIDITY_LIMIT
-            else "Moderate PM"
-        )
-        humidity_note = (
-            "unavailable"
-            if rh is None
-            else "above 80%" if rh > HIGH_HUMIDITY_LIMIT else "at or below 80%"
-        )
-        return build_dashboard_record(
-            mode,
-            LED_YELLOW,
-            "PM from 50 to 150 with RH " + humidity_note,
-            "Monitor visibility and review the logged alert.",
+    if pm >= moderate:
+        humid = rh is not None and rh > HIGH_HUMIDITY
+        humidity_note = "unavailable"
+        if rh is not None:
+            relation = "above" if humid else "at or below"
+            humidity_note = f"{relation} {HIGH_HUMIDITY}%"
+        return build_air_quality_decision(
+            "moderate",
+            "moderate_humid"
+            if humid else "moderate",
+            f"PM from {moderate} to {severe} with RH {humidity_note}",
+            "Monitor visibility and review the logged alert.", notes,
         )
 
-    # Act early in the model while the current reading still qualifies for green.
-    early = pmTrendIsRising and forecast is not None and forecast >= MODERATE_LIMIT
-    return build_dashboard_record(
-        "Normal / idle",
-        LED_GREEN,
-        (
-            "Rising PM forecast reaches 50."
-            if early
-            else "PM below 50."
-        ),
-        (
-            "Continue monitoring."
-            if not notes
-            else "Continue monitoring and check missing inputs."
-        ),
-    )
+    pic = "Continue monitoring and check missing inputs." if notes else "Continue monitoring."
+    if rising and forecast is not None and forecast >= moderate:
+        return build_air_quality_decision(
+            "preventive", "forecast",
+            f"Rising PM forecast reaches {moderate}.", pic, notes,
+        )
+    return build_air_quality_decision("normal", "normal", f"PM below {moderate}.", pic, notes)
+
+
+def determine_air_quality_decision(pm, rh, vehicle_count, forecast=None, rising=False, temperature=None):
+    """Combine independent fan demands. Warning lamps have their own priority."""
+    d = _pm_decision(pm, rh, vehicle_count, forecast, rising)
+    if pm is None:
+        return d
+
+    low, medium, high = (OUTPUTS[k]["pwm"] for k in ("preventive", "moderate", "severe"))
+    if rising and forecast is not None and forecast >= PM25["moderate"]:
+        d["pwm"] = max(d["pwm"], high if forecast > PM25["severe"] else medium)
+        if pm >= PM25["moderate"] and forecast > PM25["severe"]:
+            d["reason"] += " — Severe forecast"
+
+    cars = vehicle_count
+    if cars is not None and cars >= TRAFFIC["start_cars"]:
+        traffic = high if cars >= TRAFFIC["full_cars"] else medium if cars >= TRAFFIC["busy_cars"] else low
+        d["pwm"] = max(d["pwm"], traffic)
+        d["reason"] += " — Traffic demand"
+        if d["led"] == OUTPUTS["normal"]["code"]:
+            d.update(mode="traffic", led=OUTPUTS["preventive"]["code"])
+
+    if temperature is None:
+        d["quality"] = ("Temperature unavailable" if d["quality"] == "Inputs available"
+                        else d["quality"] + " — Temperature unavailable")
+    elif temperature >= CLIMATE["warm_c"]:
+        d["pwm"] = max(d["pwm"], medium if temperature >= CLIMATE["hot_c"] else low)
+        d["reason"] += " — Elevated temperature"
+        if pm < PM25["moderate"]:
+            d.update(mode="warm", led=OUTPUTS["moderate"]["code"])
+
+    if (temperature is not None and temperature >= CLIMATE["alert_c"]
+            and rh is not None and rh <= CLIMATE["dry_percent"]):
+        d.update(led=OUTPUTS["anomaly"]["code"], mode=d["mode"] + "_dry",
+                 reason=d["reason"] + " — Low humidity", pic="Request an environmental assessment. " + d["pic"])
+    elif rh is not None and rh > HIGH_HUMIDITY and pm <= PM25["severe"]:
+        d["led"] = OUTPUTS["humid"]["code"]
+        if pm < PM25["moderate"]:
+            d.update(mode="humid", reason=d["reason"] + " — High humidity")
+    d["fan"] = d["pwm"] > 0
+    return d
 
 
 class Controller:
-    """Keep up to one minute of PM history for the current ESP32 boot."""
+    """Track trend and continuous recovery for one ESP32 boot."""
 
     def __init__(self):
-        """Start with no trend. A reboot creates a new controller."""
-        self.samples = deque()  # Pairs of Unix seconds and PM2.5, oldest first.
+        # Keep recent samples and recovery state for this controller boot.
+        self.samples = deque()
+        self.recovery_required = False
+        self.clear_since = None
 
-        self.requested = False  # Last relay request for this ESP32 boot.
-        self.clear_since = None  # Time at which continuous recovery started.
-
-    def step(self, t, pm, occupancy, uncertain=False, rh=None):
-        """Process a reading taken at Unix time t (seconds).
-        pm is PM2.5 in µg/m³ and rh is humidity in percent. occupancy is entries
-        minus exits. uncertain tells us to exclude a potentially incorrect count.
-        """
-        history = self.samples  # This references the same queue across calls.
-        # A gap, a missing value or a clock reversal breaks the trend.
-        if pm is None or (history and not 0 < t - history[-1][0] <= 12):
+    def _calculate_pm25_trend(self, t, pm):
+        # Fit a short linear trend and forecast the upcoming PM reading.
+        history = self.samples
+        if pm is None or (history and not 0 < t - history[-1][0] <= TREND["max_gap_seconds"]):
             history.clear()
             self.clear_since = None
+        if pm is None:
+            return None, None, False
 
-        # Estimated change in µg/m³ per second. None means too little data.
-        slope = None
-        # Expected PM2.5 after another 30 seconds at this rate.
-        forecast = None
-        
-        if pm is not None:
-            history.append((t, pm))
-            # Keep only the last 60 seconds of history. The oldest reading is at index 0.
-            while t - history[0][0] > 60:
-                history.popleft()
+        history.append((t, pm))
+        while t - history[0][0] > TREND["window_seconds"]:
+            history.popleft()
+        if len(history) < TREND["min_samples"] or t - history[0][0] < TREND["min_span_seconds"]:
+            return None, None, False
 
-            # Require six points over at least 25 seconds before fitting a line.
-            # Use a linear regression model to estimate the PM2.5 trend.
-            if len(history) >= 6 and t - history[0][0] >= 25:
-                # Each pair contains a timestamp and a concentration. Centering time
-                # keeps the calculation independent of the absolute Unix date.
-                mean_time = sum(timestamp for timestamp, _ in history) / len(history)
-                # The centered times sum to zero, so the mean PM term cancels.
-                cross_product = sum(
-                    (timestamp - mean_time) * value for timestamp, value in history
-                )
-                time_spread = sum(
-                    (timestamp - mean_time) ** 2 for timestamp, _ in history
-                )
-                slope = cross_product / time_spread
-                # Anchor the projection to the latest measurement and clamp at zero.
-                forecast = max(0, pm + 30 * slope)
+        slope = weighted_pm_slope(history)
+        previous_t, previous = history[-2]
+        latest_rate = (pm - previous) / (t - previous_t)
 
-        # Compare against two readings ago to avoid boosting on an old upward trend.
-        # slope is not None: sufficient data to fit a line
-        # slope > 0: the fitted line is rising
-        # pm > history[-3][1]: the current reading is higher than two readings ago
-        rising = slope is not None and slope > 0 and pm > history[-3][1]
-        decision = classify(pm, rh, None if uncertain else occupancy, forecast, rising)
-        early = rising and forecast is not None and forecast >= MODERATE_LIMIT
-        traffic = not uncertain and occupancy >= START_CARS
-        decision["fan"] = pm is not None and (pm >= MODERATE_LIMIT or early or traffic)
-        if decision["led"] == LED_BLINKING_YELLOW:
-            decision["led"] = LED_RED
-        elif decision["led"] == LED_GREEN and decision["fan"]:
-            decision["led"] = LED_BLINKING_GREEN
-            if early:
-                decision["mode"] = "Preventive · forecast"
-            else:
-                decision.update(mode="Preventive · traffic", reason=f"At least {START_CARS} vehicles inside.")
+        # A reversal can briefly leave the fitted line pointing the wrong
+        # way. Do not project against the latest movement or outrun its rate.
+        slope = min(max(slope, min(0.0, latest_rate)), max(0.0, latest_rate))
 
-        # An invalid PM reading immediately cancels the relay request.
-        # Ignore untrusted occupancy rather than trapping the fan on a stale count.
-        if pm is None or decision["fan"] or not self.requested:
+        # Small oscillations near the threshold should not start the fan.
+        # Keep a genuine monotone drift, even at low rates.
+        a, b, c, d = (value for _, value in list(history)[-4:])
+        if max(a, b, c, d) - min(a, b, c, d) <= 2 and not (
+                a <= b <= c <= d or a >= b >= c >= d):
+            slope = 0.0
+
+        forecast = max(0, pm + TREND["forecast_seconds"] * slope)
+        rising = slope > 0 and pm > history[-3][1]
+        return slope, forecast, rising
+
+    def _update_recovery(self, t, pm):
+        # Only measured pollution starts a recovery cycle. The timer runs
+        # independently of fan duty, traffic, climate and the forecast.
+        if pm is None or pm >= PM25["moderate"]:
+            if pm is not None:
+                self.recovery_required = True
             self.clear_since = None
-        else:
-            recovered = pm <= RELEASE_PM and (uncertain or occupancy <= RELEASE_CARS)
-            if not recovered:
-                self.clear_since = None
-            elif self.clear_since is None:
-                self.clear_since = t
-            if self.clear_since is None or t - self.clear_since < CLEAR_SECONDS:
-                reason = (
-                    "Waiting for PM ≤ 40 and reliable occupancy ≤ 3 (if available)."
-                    if self.clear_since is None
-                    else "Checking for 20 seconds of stable recovery."
-                )
-                decision.update(mode="Recovery", led=LED_BLINKING_GREEN, fan=True, reason=reason)
-        self.requested = decision["fan"]
+            return None
+        if not self.recovery_required:
+            return None
+        if self.clear_since is None:
+            self.clear_since = t
+        elapsed = t - self.clear_since
+        if elapsed < CLEAR_SECONDS:
+            return (f"Recovery: measured PM2.5 below {PM25['moderate']} µg/m³ "
+                    f"for {elapsed:g} of {CLEAR_SECONDS} seconds.")
+        self.recovery_required = False
+        self.clear_since = None
+        return None
 
-        # Display the trend per minute. Only round after making the decision.
+    def process_air_quality_reading(self, t, pm, occupancy, uncertain=False, rh=None, temperature=None):
+        # Process one reading and apply the recovery delay when needed.
+        cars = None if uncertain else occupancy
+        slope, forecast, rising = self._calculate_pm25_trend(t, pm)
+        decision = determine_air_quality_decision(pm, rh, cars, forecast, rising, temperature)
+
+        recovery = self._update_recovery(t, pm)
+        if recovery:
+            if decision["fan"]:
+                decision["pwm"] = max(decision["pwm"], OUTPUTS["preventive"]["pwm"])
+                decision["reason"] += " — " + recovery
+            else:
+                humid = decision["led"] == OUTPUTS["humid"]["code"]
+                decision.update(build_ventilation_command("preventive"), mode="recovery", reason=recovery)
+                if humid:
+                    decision.update(led=OUTPUTS["humid"]["code"], mode="recovery_humid")
+        decision["mode"] = ASSESSMENTS[decision["mode"]]
         return dict(
             decision,
             slope=None if slope is None else round(slope * 60, 2),
