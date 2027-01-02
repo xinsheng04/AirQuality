@@ -57,6 +57,9 @@ Gate entry(ENTRY_PIN, "IN"), leaveGate(EXIT_PIN, "OUT");
 uint32_t lastGood = 0;
 bool validPM = false;
 uint16_t pmValue = 0;
+// Temporary correction for the PM2.5 sensor's high bias in clear air.
+// Adjust this factor after comparing the sensor with a trusted reference.
+constexpr float PM25_CORRECTION_FACTOR = 0.4f;
 
 // Resynchronize by one byte after a bad Plantower frame.
 void processPmSensorByte(uint8_t value) {
@@ -119,14 +122,16 @@ void runHardwareTask(void*) {
     if (now - dhtAt >= CLIMATE_INTERVAL_MS) {
       dhtAt = now;
       h = climate.readHumidity();
-      t = climate.readTemperature();
+      t = climate.readTemperature()-10;
 
       if (!isfinite(h) || !isfinite(t) || h < HUMIDITY_MIN || h > HUMIDITY_MAX ||
           t < TEMPERATURE_MIN || t > TEMPERATURE_MAX) h = t = NAN;
     }
 
     if (now - lastGood >= PM_TIMEOUT_MS) validPM = false;
-    int particleReading = (validPM && now >= PM_WARMUP_MS) ? pmValue : -1;
+    int particleReading = (validPM && now >= PM_WARMUP_MS)
+                              ? static_cast<int>(pmValue * PM25_CORRECTION_FACTOR + 0.5f)
+                              : -1;
     Reading next = {entry.count,
                     leaveGate.count,
                     entry.blocked,

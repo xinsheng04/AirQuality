@@ -26,7 +26,23 @@ the installed Mosquitto ACL. Keep credentials in local secrets.h and .mqtt.env.
 
 ### Ventilation rules
 
-The PM trend uses the original 60-second window and 30-second projection.
+The controller fits an exponentially weighted line to the last 60 seconds of
+PM2.5 history. It requires at least six readings spanning 25 seconds. The
+weight of each reading is 2 raised to the power of (−age in seconds / 2.5).
+The latest reading has weight 1. At 3, 6 and 12 seconds old the relative
+weights are about 0.435, 0.189 and 0.036. PM_HALF_LIFE_SECONDS in control.py
+controls this response. This is a prototype setting chosen using simulated
+scenarios. A shorter half-life increases sensitivity to noise.
+
+The forecast starts at the latest reading and projects the slope 30 seconds
+ahead. The controller limits the slope to the direction and magnitude of
+the latest interval. Equal consecutive readings give a flat projection.
+A nonmonotonic four-sample wobble spanning at most 2 µg/m³ also gives a flat
+projection. The dashboard reports this final slope per minute. A steep
+decline can project to the zero floor while measured pollution remains high.
+Only measured PM2.5 can start recovery. A rising forecast can still increase
+fan demand. Missing readings and gaps over 12 seconds restart trend warm-up.
+
 The highest applicable demand wins. These are configurable tabletop demo values.
 
 | Input | Automatic fan demand |
@@ -35,8 +51,23 @@ The highest applicable demand wins. These are configurable tabletop demo values.
 | Current PM2.5 or rising forecast above 150 µg/m³ | 100% |
 | 3–4, 5–7, or at least 8 vehicles | 40%, 70%, or 100% respectively |
 | Temperature ≥34°C or ≥38°C | 40% or 70% respectively |
-| No demand after running | 40% until PM ≤40 and count ≤2 for 20 seconds |
+| After measured PM2.5 reaches ≥50 µg/m³ | Minimum 40% until measured PM2.5 stays strictly below 50 µg/m³ for 20 seconds |
 | Missing PM | Off, lamps off, trend reset, including in manual mode |
+
+The prototype estimates tunnel occupancy from cumulative entries minus exits.
+It uses this count as a proxy for congestion. A more detailed model could combine
+entry and exit rates (vehicles per minute) with speed or travel time to distinguish
+slow queues from busy, free-flowing traffic. The demo uses occupancy alone so
+the audience can reproduce each threshold with a few vehicle passes.
+
+Forecast, traffic and temperature demands drop as soon as their conditions clear.
+They cannot trigger recovery or interrupt the measured PM2.5 timer. Missing PM
+or a sampling gap over 12 seconds restarts the timer if recovery is pending.
+The first measured value below 50 starts the timer, including values from 41 to 49.
+A reading of 50 or higher resets the timer. The next sample at or after 20 seconds
+ends recovery. At three-second intervals this normally takes 21 seconds.
+The dashboard shows elapsed time in the decision reason. The 40% value refers to fan duty.
+A new ESP32 session resets the controller.
 
 Negative occupancy is excluded. Missing temperature or RH disables rules requiring it.
 The LEDs remain automatic. Red blinks at ≥40°C with RH ≤35% as an environmental

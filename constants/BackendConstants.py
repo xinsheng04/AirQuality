@@ -8,7 +8,7 @@ TELEMETRY = dict(protocol=4, topic_prefix="airquality/zone1/live/",
                  clock_skew_seconds=10, max_packet_bytes=768)
 SENSORS = dict(temperature=(0, 50), humidity=(0, 100), pm25=(0, 65535))
 
-PM25 = dict(moderate=50, severe=150, release=40)
+PM25 = dict(moderate=50, severe=150)
 TRAFFIC = dict(start_cars=3, busy_cars=5, full_cars=8, release_cars=2)
 CLEAR_SECONDS = 20
 HIGH_HUMIDITY = 80

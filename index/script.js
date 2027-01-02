@@ -33,15 +33,16 @@ function renderCards(row, live) {
     [forecast + ' [µg/m³]', row.forecast],
     ['Pollution Trend (µg/m³/min)', row.slope],
     ['Tunnel Occupancy', row.cars ?? 'Uncertain'],
-    [row.traffic ? 'Entries / Exits since ' + localTime({ ts: row.traffic.since }) : 'Entries / Exits',
-     live && row.traffic ? row.traffic.entries + ' / ' + row.traffic.exits : '— / —'],
-    ['Entrance / Exit Sensors', [row.entry_blocked, row.exit_blocked].map(gateState).join(' / ')],
+    // [row.traffic ? 'Entries / Exits since ' + localTime({ ts: row.traffic.since }) : 'Entries / Exits',
+    //  live && row.traffic ? row.traffic.entries + ' / ' + row.traffic.exits : '— / —'],
+    ['Entrance Sensor status', gateState(row.entry_blocked)],
+    ['Exit Sensor status', gateState(row.exit_blocked)],
+    // ['Entrance / Exit Sensors', [row.entry_blocked, row.exit_blocked].map(gateState).join(' / ')],
     ['Temperature (°C)', row.temperature],
     ['Relative Humidity (%)', row.humidity],
-    ['Automatic PWM', live ? percent(row.auto_pwm) : null],
+    ['Suggested Fan Speed', live ? percent(row.auto_pwm) : null],
     ['Applied Fan Speed', live ? duty : null],
-    ['Current Fan Speed', live ? (row.ack ? fanState(row.ack) : 'Pending') : null],
-    ['Warning Light Status', live ? lampLabel(settings.outputs[row.ack?.led]) : null]
+    ['LED Light Status', live ? lampLabel(settings.outputs[row.ack?.led]) : null]
   ];
   dashboard('cards').replaceChildren(...cards.map(([name, value]) => {
     const card = element('article', name);
@@ -55,7 +56,7 @@ function renderLog(rows) {
   dashboard('log').replaceChildren(...rows.slice(0, settings.log_rows).map(row => {
     const tr = document.createElement('tr');
     const values = [localTime(row), row.pm25, row.forecast, row.cars, row.mode,
-                    percent(row.auto_pwm), (row.issuer === 'MANUAL' ? 'Manual ' : 'Auto ') + fanState(row), row.ack ? fanState(row.ack) : '—'];
+                    percent(row.auto_pwm), (row.issuer === 'MANUAL' ? 'Manual ' : 'Auto ') + fanState(row)];
     tr.append(...values.map(value => element('td', value)));
     return tr;
   }));

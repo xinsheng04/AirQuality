@@ -5,6 +5,25 @@ from collections import deque
 from constants.BackendConstants import ASSESSMENTS, CLIMATE, CLEAR_SECONDS, HIGH_HUMIDITY, OUTPUTS, PM25, TRAFFIC, TREND
 
 
+# Each half-life halves a sample's influence on the least-squares fit.
+PM_HALF_LIFE_SECONDS = 2.5
+
+
+def weighted_pm_slope(history):
+    """Exponentially weighted least-squares slope in µg/m³ per second."""
+    now, current = history[-1]
+    # Relative time and concentration keep the sums small even for Unix time.
+    points = [(ts - now, value - current, 2.0 ** ((ts - now) / PM_HALF_LIFE_SECONDS))
+              for ts, value in history]
+    weight = sum(w for _, _, w in points)
+    mean_t = sum(w * dt for dt, _, w in points) / weight
+    mean_pm = sum(w * delta for _, delta, w in points) / weight
+    variance = sum(w * (dt - mean_t)**2 for dt, _, w in points)
+    covariance = sum(w * (dt - mean_t) * (delta - mean_pm)
+                     for dt, delta, w in points)
+    return covariance / variance if variance else 0.0
+
+
 def build_ventilation_command(state):
     # Translate an air-quality state into the LED and fan command.
     output = OUTPUTS[state]
@@ -115,7 +134,7 @@ class Controller:
     def __init__(self):
         # Keep recent samples and recovery state for this controller boot.
         self.samples = deque()
-        self.requested = False
+        self.recovery_required = False
         self.clear_since = None
 
     def _calculate_pm25_trend(self, t, pm):
@@ -133,25 +152,43 @@ class Controller:
         if len(history) < TREND["min_samples"] or t - history[0][0] < TREND["min_span_seconds"]:
             return None, None, False
 
-        # Center timestamps so the fit is independent of the Unix epoch.
-        mean_time = sum(timestamp for timestamp, _ in history) / len(history)
-        cross_product = sum((timestamp - mean_time) * value for timestamp, value in history)
-        time_spread = sum((timestamp - mean_time) ** 2 for timestamp, _ in history)
-        slope = cross_product / time_spread
+        slope = weighted_pm_slope(history)
+        previous_t, previous = history[-2]
+        latest_rate = (pm - previous) / (t - previous_t)
+
+        # A reversal can briefly leave the fitted line pointing the wrong
+        # way. Do not project against the latest movement or outrun its rate.
+        slope = min(max(slope, min(0.0, latest_rate)), max(0.0, latest_rate))
+
+        # Small oscillations near the threshold should not start the fan.
+        # Keep a genuine monotone drift, even at low rates.
+        a, b, c, d = (value for _, value in list(history)[-4:])
+        if max(a, b, c, d) - min(a, b, c, d) <= 2 and not (
+                a <= b <= c <= d or a >= b >= c >= d):
+            slope = 0.0
+
         forecast = max(0, pm + TREND["forecast_seconds"] * slope)
         rising = slope > 0 and pm > history[-3][1]
         return slope, forecast, rising
 
-    def _determine_recovery_reason(self, t, pm, cars):
-        # Hold the alert until pollution and occupancy remain clear.
-        if pm > PM25["release"] or (cars is not None and cars > TRAFFIC["release_cars"]):
+    def _update_recovery(self, t, pm):
+        # Only measured pollution starts a recovery cycle. The timer runs
+        # independently of fan duty, traffic, climate and the forecast.
+        if pm is None or pm >= PM25["moderate"]:
+            if pm is not None:
+                self.recovery_required = True
             self.clear_since = None
-            return (f"Waiting for PM ≤ {PM25['release']} and reliable occupancy "
-                    f"≤ {TRAFFIC['release_cars']} (if available).")
+            return None
+        if not self.recovery_required:
+            return None
         if self.clear_since is None:
             self.clear_since = t
-        if t - self.clear_since < CLEAR_SECONDS:
-            return f"Checking for {CLEAR_SECONDS} seconds of stable recovery."
+        elapsed = t - self.clear_since
+        if elapsed < CLEAR_SECONDS:
+            return (f"Recovery: measured PM2.5 below {PM25['moderate']} µg/m³ "
+                    f"for {elapsed:g} of {CLEAR_SECONDS} seconds.")
+        self.recovery_required = False
+        self.clear_since = None
         return None
 
     def process_air_quality_reading(self, t, pm, occupancy, uncertain=False, rh=None, temperature=None):
@@ -160,16 +197,16 @@ class Controller:
         slope, forecast, rising = self._calculate_pm25_trend(t, pm)
         decision = determine_air_quality_decision(pm, rh, cars, forecast, rising, temperature)
 
-        if pm is None or decision["fan"] or not self.requested:
-            self.clear_since = None
-        else:
-            reason = self._determine_recovery_reason(t, pm, cars)
-            if reason:
+        recovery = self._update_recovery(t, pm)
+        if recovery:
+            if decision["fan"]:
+                decision["pwm"] = max(decision["pwm"], OUTPUTS["preventive"]["pwm"])
+                decision["reason"] += " — " + recovery
+            else:
                 humid = decision["led"] == OUTPUTS["humid"]["code"]
-                decision.update(build_ventilation_command("preventive"), mode="recovery", reason=reason)
+                decision.update(build_ventilation_command("preventive"), mode="recovery", reason=recovery)
                 if humid:
                     decision.update(led=OUTPUTS["humid"]["code"], mode="recovery_humid")
-        self.requested = decision["fan"]
         decision["mode"] = ASSESSMENTS[decision["mode"]]
         return dict(
             decision,

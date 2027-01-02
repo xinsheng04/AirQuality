@@ -1,8 +1,7 @@
 {
   "pm25": {
     "moderate": 50,
-    "severe": 150,
-    "release": 40
+    "severe": 150
   },
   "traffic": {
     "start_cars": 3, "busy_cars": 5, "full_cars": 8,

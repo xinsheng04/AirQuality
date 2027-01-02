@@ -4,12 +4,12 @@ cd "$(dirname "$0")"
 ROOT_DIR=$(cd .. && pwd)
 cd "$ROOT_DIR"
 # Define the files included in a controlled service update.
-files=(server.py storage.py control.py constants/constants.json constants/constants.h index/index.html index/style.css index/script.js util/__init__.py util/settings.py util/demo.py util/generate_firmware.py util/healthcheck.py util/test_control.py util/test_storage.py)
+files=(server.py storage.py control.py constants/__init__.py constants/BackendConstants.py constants/DashboardConstants.js constants/FirmwareConstants.h constants/constants.json constants/constants.h index/index.html index/style.css index/script.js util/__init__.py util/settings.py util/checks.py util/demo.py util/generate_firmware.py util/healthcheck.py util/test_control.py util/test_storage.py util/test_traffic.py util/update.sh)
 for f in "${files[@]}"; do
   [ -f "$f" ] || { echo "Missing update file: $f" >&2; exit 1; }
 done
 # Validate the candidate code before stopping the service.
-python3 -m util.demo
+python3 -m util.checks pre
 # Select exactly one active service to update.
 unit=
 for name in AirQuality airquality; do
@@ -40,12 +40,12 @@ source = sqlite3.connect(sys.argv[1])
 source.backup(sqlite3.connect(sys.argv[2]))
 PY
 }
-database="$dest/airquality_live.db"
+database="$dest/airquality_utc.db"
 # Restore the backup and restart the service if an update fails.
 restore(){
   sudo systemctl stop "$unit"
   if [ -f "$backup/ready" ]; then
-    copy_db "$backup/airquality_live.db" "$database" || exit 1
+    copy_db "$backup/airquality_utc.db" "$database" || exit 1
   fi
   for f in "${files[@]}"; do
     if [ -f "$backup/$f" ]; then cp -p "$backup/$f" "$dest/$f"; else rm -f "$dest/$f"; fi
@@ -56,11 +56,12 @@ restore(){
 trap restore ERR
 sudo systemctl stop "$unit"
 if [ -f "$database" ]; then
-  copy_db "$database" "$backup/airquality_live.db"
+  copy_db "$database" "$backup/airquality_utc.db"
   touch "$backup/ready"
-  # Finish the one-time conversion before starting the HTTP health-check timer.
+  # Verify the existing UTC schema before starting the service.
   python3 -c 'import sqlite3, sys, storage; storage.initialize(sqlite3.connect(sys.argv[1]))' "$database"
 fi
+mkdir -p "$dest/constants" "$dest/index" "$dest/util"
 cp --parents "${files[@]}" "$dest/"
 sudo systemctl restart "$unit"
 python3 -m util.healthcheck

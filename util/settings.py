@@ -20,9 +20,9 @@ def validate(config):
         low, high = config["sensors"][key]
         require(type(low) is type(high) is int and low < high, f"invalid {key} range")
     pm = config["pm25"]
-    require(all(number(pm[k]) for k in ("release", "moderate", "severe"))
-            and 0 <= pm["release"] < pm["moderate"] < pm["severe"] <= config["sensors"]["pm25"][1],
-            "expected 0 <= release < moderate < severe within the PM2.5 range")
+    require(all(number(pm[k]) for k in ("moderate", "severe"))
+            and 0 < pm["moderate"] < pm["severe"] <= config["sensors"]["pm25"][1],
+            "expected 0 < moderate < severe within the PM2.5 range")
     rh = config["high_humidity_percent"]
     require(number(rh) and 0 <= rh <= 100, "invalid humidity threshold")
     traffic = config["traffic"]

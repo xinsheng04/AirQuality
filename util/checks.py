@@ -93,23 +93,25 @@ def check_forecast():
     assert not determine_air_quality_decision(final_pm, None, 0)["fan"]
     assert decision["led"] == OUTPUTS["preventive"]["code"] and decision["fan"]
     print(f"PM {final_pm:g}, forecast {decision['forecast']}: {decision['mode']}")
-    after_gap = steps * interval + TREND["max_gap_seconds"] + 1
+    assert not controller.process_air_quality_reading((steps + 1) * interval, 10, 0)["fan"]
+    after_gap = (steps + 1) * interval + TREND["max_gap_seconds"] + 1
     assert controller.process_air_quality_reading(after_gap, final_pm, 0)["forecast"] is None
 
 
 def check_recovery():
-    # Verify recovery requires stable pollution and occupancy readings.
     controller = Controller()
-    pm = PM25["release"]
-    start, release = TRAFFIC["start_cars"], TRAFFIC["release_cars"]
-    assert not controller.process_air_quality_reading(0, pm, start, uncertain=True)["fan"]
-    assert not controller.process_air_quality_reading(1, pm, start - 1)["fan"]
-    assert controller.process_air_quality_reading(2, pm, start)["fan"]
+    read = controller.process_air_quality_reading
+    pm = PM25["moderate"] - 1
+    start = TRAFFIC["start_cars"]
+    assert not read(0, pm, start, uncertain=True)["fan"]
+    assert read(1, pm, start)["fan"]
+    assert not read(2, pm, start - 1)["fan"]
+    assert read(3, PM25["moderate"], 0)["fan"]
     for elapsed in range(CLEAR_SECONDS):
-        assert controller.process_air_quality_reading(3 + elapsed, pm, release)["fan"]
-    assert not controller.process_air_quality_reading(3 + CLEAR_SECONDS, pm, release)["fan"]
-    assert controller.process_air_quality_reading(4 + CLEAR_SECONDS, PM25["severe"] + 1, 0)["led"] == OUTPUTS["severe"]["code"]
-    assert not controller.process_air_quality_reading(5 + CLEAR_SECONDS, None, start)["fan"]
+        assert read(4 + elapsed, pm, 0)["mode"] == "Recovery"
+    assert not read(4 + CLEAR_SECONDS, pm, 0)["fan"]
+    assert read(5 + CLEAR_SECONDS, PM25["severe"] + 1, 0)["led"] == OUTPUTS["severe"]["code"]
+    assert not read(6 + CLEAR_SECONDS, None, start)["fan"]
 
 
 def check_server():
