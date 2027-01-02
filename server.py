@@ -12,7 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 
 import storage
@@ -31,6 +31,44 @@ sequences = OrderedDict()
 recent = OrderedDict()  # Keys are UTC timestamps, values are live dashboard fields.
 pending = {}  # (boot, sequence) -> (timestamp, expiry, LED, PWM)
 manual_pwm = None  # Shared by dashboards until Auto or a service restart.
+
+
+class TrafficWindow:
+    """Track gate counter changes independently of occupancy and chart history."""
+    def __init__(self):
+        self.started = None
+        self.previous = OrderedDict()
+        self.changes = deque()
+
+    def expire(self, now):
+        while self.changes and self.changes[0][0] < now - 900:
+            self.changes.popleft()
+
+    def observe(self, now, boot, entries, exits):
+        self.expire(now)
+        if self.started is None:
+            # The first packet may include traffic from before the service started.
+            self.started = now
+        else:
+            # A new ESP32 boot starts both hardware counters at zero.
+            old_in, old_out = self.previous.get(boot, (0, 0))
+            if (entries, exits) != (old_in, old_out):
+                self.changes.append((now, max(0, entries-old_in), max(0, exits-old_out)))
+        self.previous[boot] = (entries, exits)
+        self.previous.move_to_end(boot)
+        if len(self.previous) > 16:
+            self.previous.popitem(last=False)
+
+    def summary(self, now):
+        if self.started is None:
+            return None
+        self.expire(now)
+        return dict(since=max(self.started, now - 900),
+                    entries=sum(change[1] for change in self.changes),
+                    exits=sum(change[2] for change in self.changes))
+
+
+traffic = TrafficWindow()
 
 
 def connect(client, userdata, flags, reason_code, properties):
@@ -103,6 +141,7 @@ def receive(client, userdata, message):
             row = {**packet, **result, "cars": None if uncertain else cars,
                    "command_pwm": duty, "issuer": "MANUAL" if override else "AUTO"}
             stamp = storage.save_reading(db, received, row)
+            traffic.observe(now, boot, packet["in"], packet["out"])
             sequences[boot] = seq
             sequences.move_to_end(boot)
             if len(sequences) > 16:
@@ -129,6 +168,8 @@ def records(limit):
             row["fan"] = row["pwm"] > 0
             row["live_sample"] = stamp in recent
             row.update(recent.get(stamp, {}))
+        if rows:
+            rows[0]["traffic"] = traffic.summary(time.time())
         return rows
 
 

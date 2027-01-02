@@ -33,13 +33,14 @@ function renderCards(row, live) {
     [forecast + ' [µg/m³]', row.forecast],
     ['Pollution Trend (µg/m³/min)', row.slope],
     ['Tunnel Occupancy', row.cars ?? 'Uncertain'],
-    ['Total Entries / Exits', (row.in ?? 'NULL') + ' / ' + (row.out ?? 'NULL')],
+    [row.traffic ? 'Entries / Exits since ' + localTime({ ts: row.traffic.since }) : 'Entries / Exits',
+     live && row.traffic ? row.traffic.entries + ' / ' + row.traffic.exits : '— / —'],
     ['Entrance / Exit Sensors', [row.entry_blocked, row.exit_blocked].map(gateState).join(' / ')],
     ['Temperature (°C)', row.temperature],
     ['Relative Humidity (%)', row.humidity],
     ['Automatic PWM', live ? percent(row.auto_pwm) : null],
-    ['Fan PWM Target', live ? duty : null],
-    ['Fan Acknowledgement', live ? (row.ack ? fanState(row.ack) : 'Pending') : null],
+    ['Applied Fan Speed', live ? duty : null],
+    ['Current Fan Speed', live ? (row.ack ? fanState(row.ack) : 'Pending') : null],
     ['Warning Light Status', live ? lampLabel(settings.outputs[row.ack?.led]) : null]
   ];
   dashboard('cards').replaceChildren(...cards.map(([name, value]) => {
@@ -91,7 +92,7 @@ function renderChart(rows) {
   });
   dashboard('plot').innerHTML = svg;
   dashboard('legend').textContent =
-    `Oldest first — ${rows.length} samples — moderate ≥ ${moderate} — severe > ${severe} µg/m³`;
+    `Unhealthy for sensitive Groups ≥ ${moderate} — Severely unhealthy > ${severe} µg/m³`;
 }
 
 function clearTelemetry(message) {
@@ -123,10 +124,10 @@ function showFan(value, row, live) {
     button.setAttribute('aria-pressed', button.dataset.duty === (manual ? String(value) : 'auto'));
   }
   dashboard('fan-note').textContent = !live ? 'Waiting for live data' :
-    row.pm25 == null ? 'PM unavailable — fan held off' :
+    row.pm25 == null ? 'PM unavailable — fan deactivated' :
     row.manual_pwm !== value ? 'Waiting for next reading' :
     !row.ack ? 'Waiting for device acknowledgement' :
-    manual ? 'Override active until Auto or server restart' : 'Controller sets fan speed';
+    manual ? 'Manual fan control' : 'Automatic fan control';
 }
 for (const button of buttons) button.onclick = async () => {
   if (saving) return;
